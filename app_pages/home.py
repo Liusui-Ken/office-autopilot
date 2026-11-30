@@ -1,7 +1,7 @@
 import streamlit as st
 
 st.title("Office Autopilot")
-st.markdown("Hours of copy-paste office work, done in seconds. Everything runs on your own computer: files are never uploaded anywhere.")
+st.markdown("Hours of copy-paste office work, done in seconds. Files are processed in memory and never saved. Installed on your own computer, they never leave it.")
 
 c1, c2, c3 = st.columns(3)
 with c1.container(border=True, height="stretch"):

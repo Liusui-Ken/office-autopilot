@@ -6,7 +6,9 @@
 2. **Batch invoices:** one spreadsheet of line items in, one branded PDF invoice per customer out.
 3. **Batch certificates:** a list of names in, a numbered certificate for each person out, plus one PDF ready to print.
 
-Everything runs locally. Files are never uploaded anywhere.
+**[▶ Live demo](https://office-autopilot.streamlit.app/)** (each page starts with deliberately messy sample files, or upload your own)
+
+Installed on your own computer, files never leave it. The online demo processes uploads in memory and never saves them.
 
 ![Merging three messy exports](docs/screenshot-report.png)
 
