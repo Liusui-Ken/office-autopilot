@@ -1,3 +1,5 @@
+# Constraints also pin indirect packages (hosts such as Streamlit Community Cloud read only this file).
+-c constraints.txt
 pandas==3.1.1
 openpyxl==3.1.5
 fpdf2==2.9.0
