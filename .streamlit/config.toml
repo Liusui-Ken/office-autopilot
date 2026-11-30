@@ -1,0 +1,24 @@
+[theme]
+primaryColor = "#1F6FEB"
+linkColor = "#1F6FEB"
+baseRadius = "medium"
+font = "sans-serif"
+
+[theme.light]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6F8"
+textColor = "#111827"
+
+[theme.dark]
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1A1F2B"
+textColor = "#E6E8EB"
+
+[server]
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"

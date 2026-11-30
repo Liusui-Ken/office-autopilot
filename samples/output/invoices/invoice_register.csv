@@ -1,0 +1,8 @@
+Invoice,Customer,Email,Issued,Due,Lines,Subtotal,Tax,Total,File
+INV-2026-101,Harbor Cafe,accounts@harborcafe.example,2026-11-02,2026-11-16,5,3660.0,292.8,3952.8,INV-2026-101_Harbor_Cafe.pdf
+INV-2026-102,Grind House,finance@grindhouse.example,2026-11-05,2026-11-19,5,2390.0,172.0,2562.0,INV-2026-102_Grind_House.pdf
+INV-2026-103,Roast Society,ap@roastsociety.example,2026-11-08,2026-11-22,5,3010.0,240.8,3250.8,INV-2026-103_Roast_Society.pdf
+INV-2026-104,Brew Lab,hello@brewlab.example,2026-11-11,2026-11-25,3,1110.0,88.8,1198.8,INV-2026-104_Brew_Lab.pdf
+INV-2026-105,Little Owl,owl@littleowl.example,2026-11-14,2026-11-28,4,1740.0,120.0,1860.0,INV-2026-105_Little_Owl.pdf
+INV-2026-107,The Daily Cup,daily@dailycup.example,2026-11-20,2026-12-04,3,1580.0,126.4,1706.4,INV-2026-107_The_Daily_Cup.pdf
+INV-2026-108,Pour Decisions,pay@pourdecisions.example,2026-11-23,2026-12-07,4,2790.0,204.0,2994.0,INV-2026-108_Pour_Decisions.pdf

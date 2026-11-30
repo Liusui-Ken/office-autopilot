@@ -1,0 +1,41 @@
+from pathlib import Path
+
+from streamlit.testing.v1 import AppTest
+
+from autopilot.cli import main
+
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLES = ROOT / "samples" / "input"
+
+
+def test_cli_exit_codes_tell_a_scheduler_what_happened(tmp_path):
+    # Why: when this runs unattended, the exit code is the only signal that something needs a person.
+    assert main(["report", str(SAMPLES / "sales" / "*"), "-o", str(tmp_path / "r.xlsx")]) == 0
+    assert (tmp_path / "r.xlsx").stat().st_size > 5000
+    # The sample invoice sheet has one invoice with a typo: done, but flagged.
+    assert main(["invoices", str(SAMPLES / "invoice_items.xlsx"), "-o", str(tmp_path / "inv"), "--brand", str(SAMPLES / "brand.toml")]) == 1
+    assert len(list((tmp_path / "inv").glob("*.pdf"))) == 7
+    assert main(["report", str(tmp_path / "nothing*.csv")]) == 2
+
+
+def page(name: str) -> AppTest:
+    at = AppTest.from_file(str(ROOT / "app_pages" / f"{name}.py"), default_timeout=60)
+    return at.run()
+
+
+def test_report_page_works_with_the_sample_files():
+    at = page("report")
+    assert not at.exception
+    assert at.metric[0].label == "Revenue" and at.metric[3].value == "8"
+
+
+def test_invoice_page_warns_about_the_held_back_invoice():
+    at = page("invoices")
+    assert not at.exception
+    assert any("INV-2026-106" in w.value for w in at.warning)
+
+
+def test_certificate_page_lists_everyone_once():
+    at = page("certificates")
+    assert not at.exception
+    assert at.metric[0].value == "13"

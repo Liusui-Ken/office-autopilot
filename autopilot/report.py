@@ -1,0 +1,505 @@
+"""Merge messy sales exports into one clean, formatted Excel report.
+
+Real exports rarely line up: different column names, a title block above the header, totals rows,
+blank lines, "$1,234.50" stored as text, day-first dates from one branch and month-first from
+another, the same order exported twice. This module fixes what it safely can, and lists every row
+it changed or dropped (with file and row number) so nothing disappears silently.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from io import BytesIO
+from pathlib import Path
+from typing import BinaryIO
+
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.table import Table, TableStyleInfo
+
+from .safe import keep_as_text
+
+FIELDS = ["order_id", "date", "customer", "product", "quantity", "unit_price", "region"]
+REQUIRED = ["date", "product", "quantity", "unit_price"]
+LABELS = {
+    "order_id": "Order ID",
+    "date": "Date",
+    "customer": "Customer",
+    "product": "Product",
+    "quantity": "Quantity",
+    "unit_price": "Unit price",
+    "region": "Region",
+}
+
+# Header spellings seen in the wild, compared after lower-casing and removing non-letters.
+SYNONYMS: dict[str, set[str]] = {
+    "order_id": {"orderid", "order", "orderno", "ordernumber", "order#", "invoice", "invoiceno", "id", "ref", "reference", "transactionid"},
+    "date": {"date", "orderdate", "purchasedon", "purchasedate", "saledate", "invoicedate", "created", "createdat", "day"},
+    "customer": {"customer", "customername", "client", "clientname", "buyer", "account", "company"},
+    "product": {"product", "item", "sku", "skuproduct", "productname", "itemname", "description", "article"},
+    "quantity": {"qty", "quantity", "units", "unitssold", "pcs", "count", "amount"},
+    "unit_price": {"unitprice", "price", "priceeach", "unitcost", "rate", "pricecurrency", "price$", "priceusd"},
+    "region": {"region", "area", "branch", "store", "channel", "territory", "market", "location"},
+}
+
+
+def _norm(s: object) -> str:
+    return re.sub(r"[^a-z#$]", "", str(s).lower())
+
+
+@dataclass
+class Issue:
+    source: str
+    row: int | None  # row number as the person sees it in Excel/CSV (1-based, including header rows)
+    problem: str
+    action: str
+
+
+@dataclass
+class SourceInfo:
+    name: str
+    header_row: int
+    mapping: dict[str, str]  # canonical field -> original column name
+    rows_read: int = 0
+    rows_kept: int = 0
+    day_first: bool | None = None
+
+
+@dataclass
+class ReportResult:
+    data: pd.DataFrame
+    issues: list[Issue] = field(default_factory=list)
+    sources: list[SourceInfo] = field(default_factory=list)
+
+    @property
+    def summary(self) -> dict[str, object]:
+        d = self.data
+        if d.empty:
+            return {"revenue": 0.0, "orders": 0, "units": 0, "avg_order": 0.0, "first": None, "last": None, "top_region": None}
+        orders = d["order_id"].nunique()
+        by_region = d.groupby("region")["revenue"].sum().sort_values(ascending=False)
+        return {
+            "revenue": float(d["revenue"].sum()),
+            "orders": int(orders),
+            "units": int(d["quantity"].sum()),
+            "avg_order": float(d["revenue"].sum() / orders) if orders else 0.0,
+            "first": d["date"].min().date(),
+            "last": d["date"].max().date(),
+            "top_region": by_region.index[0] if len(by_region) else None,
+        }
+
+
+# ---------------------------------------------------------------- reading
+
+
+def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFrame:
+    """Read a CSV or Excel sheet with no header assumptions, everything as text."""
+    name = name or str(getattr(src, "name", src))
+    if name.lower().endswith((".xlsx", ".xlsm", ".xls")):
+        return pd.read_excel(src, header=None, dtype=object)
+    raw = src.read() if hasattr(src, "read") else Path(src).read_bytes()
+    text = raw.decode("utf-8-sig", errors="replace") if isinstance(raw, bytes) else raw
+    sep = ";" if text.split("\n", 1)[0].count(";") > text.split("\n", 1)[0].count(",") else ","
+    return pd.read_csv(BytesIO(text.encode("utf-8")), header=None, dtype=object, sep=sep, keep_default_na=False, skip_blank_lines=False)
+
+
+def guess_mapping(headers: list[object]) -> dict[str, str]:
+    """Match canonical fields to column names. Each column is used at most once."""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for f in FIELDS:
+        for h in headers:
+            hs = str(h)
+            if hs in used or not hs.strip() or hs == "nan":
+                continue
+            n = _norm(hs)
+            if n in SYNONYMS[f] or n.replace("#", "") in SYNONYMS[f]:
+                mapping[f] = hs
+                used.add(hs)
+                break
+    return mapping
+
+
+def find_header(raw: pd.DataFrame, scan: int = 15) -> int:
+    """Index of the header row: the first of the top rows that looks most like column names."""
+    best, best_hits = 0, -1
+    for i in range(min(scan, len(raw))):
+        hits = len(guess_mapping(list(raw.iloc[i].values)))
+        if hits > best_hits:
+            best, best_hits = i, hits
+        if hits >= 4:
+            break
+    return best
+
+
+# ---------------------------------------------------------------- value parsing
+
+_NUM = re.compile(r"^\(?-?[\d.,\s]+\)?$")
+
+
+def parse_number(v: object) -> float | None:
+    """'$1,234.50', '1.234,50 €', '(12)', ' 7 ' -> float. None when it isn't a number."""
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    s = re.sub(r"[^\d.,()\-\s]", "", str(v)).strip()
+    if not s or not _NUM.match(s) or not re.search(r"\d", s):
+        return None
+    neg = s.startswith("(") and s.endswith(")") or s.startswith("-")
+    s = s.strip("()-").replace(" ", "")
+    if "," in s and "." in s:
+        # Whichever separator comes last is the decimal point.
+        s = s.replace(",", "") if s.rfind(".") > s.rfind(",") else s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        # "1,234" is a thousands separator; "12,5" is a decimal comma.
+        s = s.replace(",", "") if re.fullmatch(r"\d{1,3}(,\d{3})+", s) else s.replace(",", ".")
+    try:
+        x = float(s)
+    except ValueError:
+        return None
+    return -x if neg else x
+
+
+_DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%B %d, %Y", "%d %B %Y"]
+
+
+def detect_day_first(values: list[object]) -> bool | None:
+    """For slash dates like 03/07/2026: True if any first part is > 12, False if any second part is."""
+    first = second = False
+    for v in values:
+        m = re.match(r"^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})", str(v))
+        if m:
+            first |= int(m.group(1)) > 12
+            second |= int(m.group(2)) > 12
+    if first and not second:
+        return True
+    if second and not first:
+        return False
+    return None
+
+
+def parse_date(v: object, day_first: bool | None) -> date | None:
+    if v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() == "":
+        return None
+    if isinstance(v, (datetime, pd.Timestamp)):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, (int, float)) and 20000 < float(v) < 80000:  # Excel serial day number
+        return date(1899, 12, 30) + timedelta(days=int(v))
+    s = str(v).strip()
+    m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})", s)
+    if m:
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        y = y + 2000 if y < 100 else y
+        if day_first is None and a <= 12 and b <= 12:
+            day_first = False  # ambiguous everywhere in this file: assume US order, flagged by the caller
+        d, mo = (a, b) if day_first else (b, a)
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            return None
+    s = s.split("T")[0].split(" 00:00")[0]
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def region_from_name(name: str) -> str:
+    """'online_store_q3_2026.xlsx' -> 'Online Store': the file name, minus periods and filler words."""
+    words = re.split(r"[\s_\-.]+", Path(name).stem)
+    keep = [w for w in words if w and not re.fullmatch(r"(q[1-4]|h[12]|\d+|fy\d*|branch|export|sales|report|data|final|v\d+)", w, re.I)]
+    return " ".join(keep).title() or "Unknown"
+
+
+def _text(v: object) -> str:
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return ""
+    return re.sub(r"\s+", " ", str(v)).strip()
+
+
+# ---------------------------------------------------------------- cleaning
+
+
+def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = None, default_region: str | None = None) -> tuple[pd.DataFrame, SourceInfo, list[Issue]]:
+    hdr = find_header(raw)
+    headers = [str(h) for h in raw.iloc[hdr].values]
+    body = raw.iloc[hdr + 1 :].reset_index(drop=True)
+    body.columns = headers
+    mapping = dict(mapping) if mapping else guess_mapping(headers)
+    info = SourceInfo(name=name, header_row=hdr + 1, mapping=mapping)
+    issues: list[Issue] = []
+
+    missing = [f for f in REQUIRED if f not in mapping]
+    if missing:
+        issues.append(Issue(name, None, f"No column found for {', '.join(LABELS[f] for f in missing)}", "File skipped. Map the columns by hand and run again."))
+        return pd.DataFrame(columns=FIELDS + ["source", "source_row"]), info, issues
+
+    col = lambda f: body[mapping[f]] if f in mapping else pd.Series([None] * len(body))  # noqa: E731
+    info.day_first = detect_day_first(list(col("date").values))
+    if info.day_first is None and any(re.match(r"^\s*\d{1,2}/\d{1,2}/", str(v)) for v in col("date").values):
+        issues.append(Issue(name, None, "Dates like 03/04 could be day-first or month-first", "Read as month/day (US). Check this file's dates."))
+    # Blank regions: if every filled-in row of this file says the same thing ("Online"), use that;
+    # otherwise fall back to a name taken from the file name ("north_branch_q3" -> "North").
+    filled = {_text(v).casefold(): _text(v) for v in col("region").values if _text(v)}
+    region_default = default_region or (next(iter(filled.values())) if len(filled) == 1 else region_from_name(name))
+
+    out = []
+    no_region: list[int] = []
+    for i in range(len(body)):
+        excel_row = hdr + 2 + i
+        cells = {f: col(f).iloc[i] for f in FIELDS}
+        texts = [_text(v) for v in body.iloc[i].values]
+        if not any(texts):
+            continue  # blank line: dropped quietly, nothing to report
+        # A cell that is exactly "Total" / "Subtotal" / "Grand total" marks a totals line, not a sale.
+        if any(re.fullmatch(r"(grand |sub)?totals?:?", t, re.I) for t in texts):
+            issues.append(Issue(name, excel_row, "Totals row", "Dropped (the report calculates its own totals)."))
+            continue
+        d = parse_date(cells["date"], info.day_first)
+        qty = parse_number(cells["quantity"])
+        price = parse_number(cells["unit_price"])
+        product = _text(cells["product"])
+        problems = []
+        if d is None:
+            problems.append(f"unreadable date {_text(cells['date'])!r}" if _text(cells["date"]) else "no date")
+        if qty is None:
+            problems.append(f"quantity {_text(cells['quantity'])!r} is not a number" if _text(cells["quantity"]) else "no quantity")
+        if price is None:
+            problems.append(f"price {_text(cells['unit_price'])!r} is not a number" if _text(cells["unit_price"]) else "no price")
+        if not product:
+            problems.append("no product")
+        if problems:
+            issues.append(Issue(name, excel_row, "; ".join(problems).capitalize(), "Row dropped."))
+            continue
+        if qty is not None and qty <= 0:
+            issues.append(Issue(name, excel_row, f"Quantity {qty:g} is zero or negative (return or correction?)", "Kept as is; check it."))
+        region = _text(cells["region"]) or region_default
+        if not _text(cells["region"]):
+            no_region.append(excel_row)
+        out.append(
+            {
+                "order_id": _text(cells["order_id"]) or f"{Path(name).stem}-{excel_row}",
+                "date": pd.Timestamp(d),
+                "customer": _text(cells["customer"]) or "(unknown)",
+                "product": product,
+                "quantity": float(qty),
+                "unit_price": round(float(price), 2),
+                "region": region.title() if region.islower() or region.isupper() else region,
+                "source": name,
+                "source_row": excel_row,
+            }
+        )
+    if no_region:
+        shown = ", ".join(map(str, no_region[:12])) + ("…" if len(no_region) > 12 else "")
+        issues.append(Issue(name, None, f"No region on {len(no_region)} rows ({shown})", f"Filled with {region_default!r}" + (" (the only region in this file)." if len(filled) == 1 else " from the file name.")))
+    info.rows_read = int(sum(1 for i in range(len(body)) if any(_text(v) for v in body.iloc[i].values)))
+    df = pd.DataFrame(out, columns=FIELDS + ["source", "source_row"])
+    return df, info, issues
+
+
+def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[str, dict[str, str]] | None = None) -> ReportResult:
+    """Clean and merge files given as (display name, path or file object)."""
+    frames, sources, issues = [], [], []
+    for name, src in files:
+        try:
+            raw = read_any(src, name)
+        except Exception as e:  # unreadable file: report it, carry on with the rest
+            issues.append(Issue(name, None, f"Could not read the file ({e.__class__.__name__}: {e})", "File skipped."))
+            continue
+        df, info, iss = clean_source(raw, name, (mappings or {}).get(name))
+        frames.append(df)
+        sources.append(info)
+        issues.extend(iss)
+
+    data = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame(columns=FIELDS + ["source", "source_row"])
+    if not data.empty:
+        # The same order line exported twice (often across two files): keep the first one.
+        key = ["order_id", "product", "quantity", "unit_price"]
+        dup = data.duplicated(subset=key, keep="first")
+        for _, r in data[dup].iterrows():
+            first = data[(data[key] == r[key]).all(axis=1)].iloc[0]
+            issues.append(Issue(r["source"], int(r["source_row"]), f"Duplicate of order {r['order_id']} ({first['source']} row {first['source_row']})", "Dropped."))
+        data = data[~dup].copy()
+        # Same region spelled differently ("north", "North ", "NORTH") collapses to one spelling.
+        canon = {}
+        for reg in data["region"]:
+            canon.setdefault(reg.casefold(), reg)
+        data["region"] = data["region"].map(lambda r: canon[r.casefold()])
+        data["revenue"] = (data["quantity"] * data["unit_price"]).round(2)
+        data["month"] = data["date"].dt.to_period("M").astype(str)
+        data = data.sort_values(["date", "order_id"]).reset_index(drop=True)
+    else:
+        data["revenue"] = pd.Series(dtype=float)
+        data["month"] = pd.Series(dtype=str)
+
+    for s in sources:
+        s.rows_kept = int((data["source"] == s.name).sum()) if not data.empty else 0
+    return ReportResult(data=data, issues=issues, sources=sources)
+
+
+# ---------------------------------------------------------------- Excel output
+
+ACCENT = "1F6FEB"
+HEAD = PatternFill("solid", fgColor="1F2937")
+BAND = PatternFill("solid", fgColor="F3F4F6")
+THIN = Side(style="thin", color="D1D5DB")
+MONEY = '#,##0.00;[Red]-#,##0.00'
+
+
+def _autofit(ws, min_w: int = 8, max_w: int = 48) -> None:
+    widths: dict[int, int] = {}
+    for row in ws.iter_rows():
+        for c in row:
+            if c.value is not None:
+                n = len(c.value.strftime("%Y-%m-%d")) if isinstance(c.value, (datetime, date)) else len(str(c.value))
+                widths[c.column] = max(widths.get(c.column, 0), n)
+    for col, w in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = max(min_w, min(max_w, w + 2))
+
+
+def _header(ws, row: int, values: list[str], col: int = 1) -> None:
+    for j, v in enumerate(values):
+        c = ws.cell(row=row, column=col + j, value=v)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = HEAD
+        c.alignment = Alignment(horizontal="center", vertical="center")
+
+
+def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
+    """The formatted workbook: Summary, Data, Issues and Sources sheets."""
+    d = result.data
+    s = result.summary
+    wb = Workbook()
+    own_formulas: set[str] = set()  # the totals row; every other formula-looking cell is input text
+
+    # ----- Summary
+    ws = wb.active
+    ws.title = "Summary"
+    ws.sheet_view.showGridLines = False
+    ws["A1"] = title
+    ws["A1"].font = Font(size=18, bold=True)
+    period = f"{s['first']:%d %b %Y} – {s['last']:%d %b %Y}" if s["first"] else "No data"
+    ws["A2"] = f"{period} · {len(result.sources)} source files · generated {datetime.now():%Y-%m-%d %H:%M}"
+    ws["A2"].font = Font(color="6B7280")
+    kpis = [("Revenue", s["revenue"], MONEY), ("Orders", s["orders"], "#,##0"), ("Units", s["units"], "#,##0"), ("Average order", s["avg_order"], MONEY), ("Top region", s["top_region"] or "–", None)]
+    for j, (label, value, fmt) in enumerate(kpis):
+        col = 1 + j * 2
+        lc = ws.cell(row=4, column=col, value=label)
+        lc.font = Font(color="6B7280", size=9)
+        vc = ws.cell(row=5, column=col, value=value)
+        vc.font = Font(size=16, bold=True, color=ACCENT)
+        if fmt:
+            vc.number_format = fmt
+
+    row = 8
+    if not d.empty:
+        pivot = d.pivot_table(index="region", columns="month", values="revenue", aggfunc="sum", fill_value=0)
+        pivot["Total"] = pivot.sum(axis=1)
+        pivot = pivot.sort_values("Total", ascending=False)
+        ws.cell(row=row - 1, column=1, value="Revenue by region and month").font = Font(bold=True, size=12)
+        months = [m for m in pivot.columns if m != "Total"]
+        _header(ws, row, ["Region", *[pd.Period(m).strftime("%b %Y") for m in months], "Total"])
+        for i, (region, r) in enumerate(pivot.iterrows()):
+            ws.cell(row=row + 1 + i, column=1, value=region)
+            for j, m in enumerate([*months, "Total"]):
+                c = ws.cell(row=row + 1 + i, column=2 + j, value=float(r[m]))
+                c.number_format = MONEY
+                if m == "Total":
+                    c.font = Font(bold=True)
+        tot_row = row + 1 + len(pivot)
+        ws.cell(row=tot_row, column=1, value="Total").font = Font(bold=True)
+        for j in range(len(months) + 1):
+            letter = get_column_letter(2 + j)
+            c = ws.cell(row=tot_row, column=2 + j, value=f"=SUM({letter}{row + 1}:{letter}{tot_row - 1})")
+            own_formulas.add(c.coordinate)
+            c.number_format = MONEY
+            c.font = Font(bold=True)
+            c.border = Border(top=THIN)
+
+        # Monthly revenue chart, one bar series per region, from the table above.
+        chart = BarChart()
+        chart.type = "col"
+        chart.grouping = "stacked"
+        chart.overlap = 100
+        chart.title = "Monthly revenue by region"
+        chart.y_axis.numFmt = "#,##0"
+        chart.height, chart.width = 8, 18
+        data_ref = Reference(ws, min_col=1, max_col=1 + len(months), min_row=row + 1, max_row=tot_row - 1)
+        chart.add_data(data_ref, from_rows=True, titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=2, max_col=1 + len(months), min_row=row, max_row=row))
+        ws.add_chart(chart, f"A{tot_row + 3}")
+
+        top_row = tot_row + 21
+        ws.cell(row=top_row - 1, column=1, value="Top 10 products").font = Font(bold=True, size=12)
+        _header(ws, top_row, ["Product", "Units", "Revenue", "Share"])
+        top = d.groupby("product").agg(units=("quantity", "sum"), revenue=("revenue", "sum")).sort_values("revenue", ascending=False).head(10)
+        total = d["revenue"].sum()
+        for i, (prod, r) in enumerate(top.iterrows()):
+            rr = top_row + 1 + i
+            ws.cell(row=rr, column=1, value=prod)
+            ws.cell(row=rr, column=2, value=float(r["units"])).number_format = "#,##0"
+            ws.cell(row=rr, column=3, value=float(r["revenue"])).number_format = MONEY
+            ws.cell(row=rr, column=4, value=float(r["revenue"] / total) if total else 0).number_format = "0.0%"
+            if i % 2:
+                for cc in range(1, 5):
+                    ws.cell(row=rr, column=cc).fill = BAND
+    _autofit(ws, max_w=28)
+    ws.column_dimensions["A"].width = 30
+
+    # ----- Data (as a real Excel table with filters)
+    wd = wb.create_sheet("Data")
+    cols = ["date", "order_id", "customer", "product", "region", "quantity", "unit_price", "revenue", "source", "source_row"]
+    heads = ["Date", "Order ID", "Customer", "Product", "Region", "Quantity", "Unit price", "Revenue", "Source file", "Source row"]
+    wd.append(heads)
+    for r in d[cols].itertuples(index=False):
+        wd.append([r[0].to_pydatetime().date(), *r[1:]])
+    for row_cells in wd.iter_rows(min_row=2):
+        row_cells[0].number_format = "yyyy-mm-dd"
+        row_cells[5].number_format = "#,##0"
+        row_cells[6].number_format = MONEY
+        row_cells[7].number_format = MONEY
+    if len(d):
+        t = Table(displayName="SalesData", ref=f"A1:{get_column_letter(len(heads))}{len(d) + 1}")
+        t.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
+        wd.add_table(t)
+    wd.freeze_panes = "A2"
+    _autofit(wd)
+
+    # ----- Issues
+    wi = wb.create_sheet("Issues")
+    _header(wi, 1, ["Source file", "Row", "Problem", "What was done"])
+    for i, it in enumerate(result.issues):
+        wi.append([it.source, it.row, it.problem, it.action])
+        if i % 2:
+            for cc in range(1, 5):
+                wi.cell(row=i + 2, column=cc).fill = BAND
+    if not result.issues:
+        wi.append(["", "", "No problems found.", ""])
+    wi.freeze_panes = "A2"
+    _autofit(wi, max_w=70)
+
+    # ----- Sources
+    wsrc = wb.create_sheet("Sources")
+    _header(wsrc, 1, ["File", "Header row", "Rows read", "Rows kept", "Dates", *[LABELS[f] for f in FIELDS]])
+    for src in result.sources:
+        wsrc.append([src.name, src.header_row, src.rows_read, src.rows_kept, {True: "day/month", False: "month/day", None: "auto"}[src.day_first], *[src.mapping.get(f, "—") for f in FIELDS]])
+    _autofit(wsrc)
+
+    # Region and product names, rows, problems and column names all come from the input files.
+    keep_as_text(ws, own_formulas)
+    for sheet in (wd, wi, wsrc):
+        keep_as_text(sheet)
+
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

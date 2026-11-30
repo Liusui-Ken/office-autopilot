@@ -1,0 +1,91 @@
+order_no,date,client,item,quantity,price,area
+S-1000,22/08/2026,Grind House,Travel tumbler,6,22.00,South
+S-1000,22/08/2026,Morning Ritual,Burr coffee grinder,3,129.00,South
+S-1001,04/07/2026,Corner Espresso,Burr coffee grinder,1,129.00,South
+S-1002,13/07/2026,Third Wave Deli,Travel tumbler,3,22.00,South
+S-1003,27/09/2026,Pour Decisions,Cold brew bottle,1,27.50,South
+S-1003,27/09/2026,Pour Decisions,Paper filters (200),3,8.50,South
+S-1003,27/09/2026,Corner Espresso,Milk frother,2,49.90,South
+S-1004,15/07/2026,The Daily Cup,Burr coffee grinder,4,129.00,South
+S-1004,15/07/2026,Bean There,Paper filters (200),3,8.50,South
+S-1005,05/07/2026,Bean There,Cold brew bottle,10,27.50,South
+S-1006,30/08/2026,Grind House,Single-origin beans 1kg,3,32.00,South
+S-1007,01/08/2026,Little Owl,Ceramic pour-over set,6,38.00,South
+S-1008,29/09/2026,Pour Decisions,Milk frother,10,49.90,South
+S-1009,19/09/2026,Grind House,Paper filters (200),2,8.50,South
+S-1009,19/09/2026,Roast Society,Travel tumbler,10,22.00,South
+S-1010,26/09/2026,Third Wave Deli,Paper filters (200),1,8.50,South
+S-1011,05/08/2026,Morning Ritual,Ceramic pour-over set,1,38.00,South
+S-1012,13/09/2026,The Daily Cup,Travel tumbler,n/a,22.00,South
+S-1012,13/09/2026,Corner Espresso,Paper filters (200),2,8.50,South
+S-1013,21/08/2026,Pour Decisions,Milk frother,1,49.90,South
+S-1014,29/07/2026,Harbor Cafe,Ceramic pour-over set,10,38.00,South
+S-1014,29/07/2026,Bean There,Cold brew bottle,2,27.50,South
+S-1015,23/07/2026,The Daily Cup,Ceramic pour-over set,1,38.00,South
+S-1015,23/07/2026,Harbor Cafe,Espresso tamper,6,24.00,South
+S-1015,23/07/2026,The Daily Cup,Burr coffee grinder,2,129.00,South
+S-1016,27/09/2026,The Daily Cup,Single-origin beans 1kg,10,32.00,South
+S-1016,27/09/2026,The Daily Cup,Ceramic pour-over set,1,38.00,South
+S-1017,04/09/2026,Roast Society,Milk frother,1,49.90,South
+S-1017,04/09/2026,The Daily Cup,Travel tumbler,10,22.00,South
+S-1018,08/08/2026,Brew Lab,Cold brew bottle,10,27.50,South
+S-1018,08/08/2026,Bean There,Espresso tamper,4,24.00,South
+S-1019,02/08/2026,Little Owl,Gooseneck kettle,2,64.50,South
+S-1020,10/07/2026,Roast Society,Cold brew bottle,1,27.50,South
+S-1020,,The Daily Cup,Milk frother,2,49.90,South
+S-1021,05/08/2026,Morning Ritual,Travel tumbler,1,22.00,South
+S-1021,05/08/2026,Third Wave Deli,Paper filters (200),2,8.50,South
+S-1021,05/08/2026,Brew Lab,Milk frother,10,49.90,South
+S-1022,10/07/2026,Third Wave Deli,Espresso tamper,2,24.00,South
+S-1022,10/07/2026,Roast Society,Cold brew bottle,3,27.50,South
+S-1023,17/07/2026,Pour Decisions,Paper filters (200),1,8.50,South
+S-1024,10/08/2026,Grind House,Barista apron,1,35.00,South
+S-1025,11/07/2026,Corner Espresso,Cold brew bottle,10,27.50,South
+S-1025,11/07/2026,Morning Ritual,Paper filters (200),2,8.50,South
+S-1026,21/07/2026,The Daily Cup,Gooseneck kettle,1,64.50,South
+S-1026,21/07/2026,Brew Lab,Ceramic pour-over set,2,38.00,South
+S-1026,21/07/2026,Corner Espresso,Milk frother,2,49.90,South
+S-1027,22/07/2026,Harbor Cafe,Travel tumbler,1,22.00,South
+S-1028,16/07/2026,Brew Lab,Cold brew bottle,1,27.50,South
+S-1029,20/09/2026,Grind House,Cold brew bottle,3,27.50,South
+S-1030,19/09/2026,Third Wave Deli,Paper filters (200),1,8.50,South
+S-1031,11/08/2026,Little Owl,Paper filters (200),3,8.50,South
+S-1031,11/08/2026,Harbor Cafe,Milk frother,1,49.90,South
+S-1032,27/07/2026,Harbor Cafe,Single-origin beans 1kg,2,32.00,South
+S-1033,10/07/2026,Bean There,Travel tumbler,2,22.00,South
+S-1034,24/08/2026,Morning Ritual,Espresso tamper,3,24.00,South
+S-1034,24/08/2026,Grind House,Cold brew bottle,3,27.50,South
+S-1034,24/08/2026,The Daily Cup,Milk frother,6,49.90,South
+S-1035,21/07/2026,The Daily Cup,Gooseneck kettle,10,64.50,South
+S-1035,21/07/2026,Roast Society,Barista apron,10,35.00,South
+S-1035,21/07/2026,The Daily Cup,Paper filters (200),3,8.50,South
+S-1036,27/09/2026,Kettle & Co,Barista apron,10,35.00,South
+S-1036,27/09/2026,Roast Society,Paper filters (200),1,8.50,South
+S-1037,27/09/2026,Morning Ritual,Paper filters (200),3,8.50,South
+S-1038,29/07/2026,Harbor Cafe,Gooseneck kettle,4,64.50,South
+S-1038,29/07/2026,Morning Ritual,Milk frother,6,49.90,South
+S-1039,24/08/2026,The Daily Cup,Ceramic pour-over set,6,38.00,South
+S-1040,13/07/2026,Brew Lab,Single-origin beans 1kg,3,32.00,South
+S-1041,03/07/2026,Little Owl,Single-origin beans 1kg,4,32.00,South
+S-1042,23/09/2026,Harbor Cafe,Milk frother,1,49.90,South
+S-1042,23/09/2026,The Daily Cup,Barista apron,2,35.00,South
+S-1042,23/09/2026,Little Owl,Travel tumbler,2,22.00,South
+S-1043,11/09/2026,Pour Decisions,Ceramic pour-over set,2,38.00,South
+S-1044,08/07/2026,The Daily Cup,Barista apron,6,35.00,South
+S-1044,08/07/2026,Bean There,Ceramic pour-over set,2,38.00,South
+S-1044,08/07/2026,Roast Society,Burr coffee grinder,3,129.00,South
+S-1045,08/07/2026,Harbor Cafe,Travel tumbler,4,22.00,South
+S-1046,10/07/2026,Harbor Cafe,Ceramic pour-over set,4,38.00,South
+S-1047,22/09/2026,Pour Decisions,Burr coffee grinder,10,129.00,South
+S-1047,22/09/2026,Morning Ritual,Travel tumbler,10,22.00,South
+S-1048,04/07/2026,Kettle & Co,Ceramic pour-over set,1,38.00,South
+S-1049,10/09/2026,Little Owl,Burr coffee grinder,6,129.00,South
+S-1049,10/09/2026,Brew Lab,Paper filters (200),1,8.50,South
+S-1049,10/09/2026,Kettle & Co,Single-origin beans 1kg,10,32.00,South
+S-1050,14/09/2026,Brew Lab,Single-origin beans 1kg,6,32.00,South
+S-1050,14/09/2026,Bean There,Burr coffee grinder,2,129.00,South
+S-1051,27/07/2026,The Daily Cup,Espresso tamper,3,24.00,South
+S-1052,30/07/2026,Corner Espresso,Milk frother,6,49.90,South
+S-1052,30/07/2026,Third Wave Deli,Burr coffee grinder,1,129.00,South
+S-1053,12/08/2026,Harbor Cafe,Cold brew bottle,10,27.50,South
+S-1054,21/08/2026,Kettle & Co,Ceramic pour-over set,2,38.00,South

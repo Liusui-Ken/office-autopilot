@@ -1,0 +1,15 @@
+# Company details printed on invoices and certificates.
+company_name = "Northwind Studio"
+address = ["42 Market Street", "Portside, 10115"]
+email = "billing@northwind.example"
+website = "northwind.example"
+accent = "#1F6FEB"
+currency = "$"
+tax_rate = 0.08
+tax_label = "Sales tax"
+payment_terms_days = 14
+payment_note = "Bank transfer to Northwind Studio, account 0012 3456 7890. Please quote the invoice number."
+signer_name = "Alex Morgan"
+signer_title = "Program Director"
+# logo = "logo.png"          # optional PNG/JPG, shown top-left on invoices
+# font = "NotoSans.ttf"      # optional TTF for names in non-Latin scripts
