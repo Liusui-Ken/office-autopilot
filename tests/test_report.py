@@ -149,3 +149,16 @@ def test_text_that_looks_like_a_formula_stays_text_in_the_report():
     assert formulas and all(sheet == "Summary" and str(v).startswith("=SUM(") for sheet, v in formulas)
     customers = [c.value for c in wb["Data"]["C"]]
     assert evil in customers
+
+
+def test_the_workbook_looks_right_in_excel():
+    # Why: Excel hides chart axes whose "delete" flag is missing, and shows cells on the theme font in
+    # the system's East Asian font on some PCs. The report is what the client sees; it must look finished.
+    import zipfile
+
+    src = csv("order_no,date,product,region,quantity,price" + chr(10) + "A1,2026-07-01,Mug,North,1,10" + chr(10) + "A2,2026-08-02,Mug,South,2,10")
+    data = write_excel(build_report([("shop.csv", src)]))
+    cells = [c for ws in load_workbook(io.BytesIO(data)) for row in ws.iter_rows() for c in row if c.value is not None]
+    assert cells and all(c.font.name == "Calibri" and c.font.scheme is None for c in cells)
+    chart = zipfile.ZipFile(io.BytesIO(data)).read("xl/charts/chart1.xml").decode()
+    assert chart.count('<delete val="0"') == 2

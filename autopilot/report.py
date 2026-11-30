@@ -9,6 +9,7 @@ it changed or dropped (with file and row number) so nothing disappears silently.
 from __future__ import annotations
 
 import re
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -356,6 +357,23 @@ THIN = Side(style="thin", color="D1D5DB")
 MONEY = '#,##0.00;[Red]-#,##0.00'
 
 
+def _font(**kw) -> Font:
+    # A font without a name makes Excel fall back to the system default (a serif on many PCs).
+    return Font(name="Calibri", **kw)
+
+
+def _plain_fonts(wb) -> None:
+    """Cells left on the theme font show in the system's East Asian font on some PCs: pin them to Calibri."""
+    for sheet in wb.worksheets:
+        for row in sheet.iter_rows():
+            for c in row:
+                if c.value is not None and (c.font.scheme or not c.font.name):
+                    f = copy(c.font)
+                    f.scheme = None
+                    f.name = "Calibri"
+                    c.font = f
+
+
 def _autofit(ws, min_w: int = 8, max_w: int = 48) -> None:
     widths: dict[int, int] = {}
     for row in ws.iter_rows():
@@ -370,7 +388,7 @@ def _autofit(ws, min_w: int = 8, max_w: int = 48) -> None:
 def _header(ws, row: int, values: list[str], col: int = 1) -> None:
     for j, v in enumerate(values):
         c = ws.cell(row=row, column=col + j, value=v)
-        c.font = Font(bold=True, color="FFFFFF")
+        c.font = _font(bold=True, color="FFFFFF")
         c.fill = HEAD
         c.alignment = Alignment(horizontal="center", vertical="center")
 
@@ -387,17 +405,17 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
     ws.title = "Summary"
     ws.sheet_view.showGridLines = False
     ws["A1"] = title
-    ws["A1"].font = Font(size=18, bold=True)
+    ws["A1"].font = _font(size=18, bold=True)
     period = f"{s['first']:%d %b %Y} – {s['last']:%d %b %Y}" if s["first"] else "No data"
     ws["A2"] = f"{period} · {len(result.sources)} source files · generated {datetime.now():%Y-%m-%d %H:%M}"
-    ws["A2"].font = Font(color="6B7280")
+    ws["A2"].font = _font(color="6B7280")
     kpis = [("Revenue", s["revenue"], MONEY), ("Orders", s["orders"], "#,##0"), ("Units", s["units"], "#,##0"), ("Average order", s["avg_order"], MONEY), ("Top region", s["top_region"] or "–", None)]
     for j, (label, value, fmt) in enumerate(kpis):
         col = 1 + j * 2
         lc = ws.cell(row=4, column=col, value=label)
-        lc.font = Font(color="6B7280", size=9)
+        lc.font = _font(color="6B7280", size=9)
         vc = ws.cell(row=5, column=col, value=value)
-        vc.font = Font(size=16, bold=True, color=ACCENT)
+        vc.font = _font(size=16, bold=True, color=ACCENT)
         if fmt:
             vc.number_format = fmt
 
@@ -406,7 +424,7 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
         pivot = d.pivot_table(index="region", columns="month", values="revenue", aggfunc="sum", fill_value=0)
         pivot["Total"] = pivot.sum(axis=1)
         pivot = pivot.sort_values("Total", ascending=False)
-        ws.cell(row=row - 1, column=1, value="Revenue by region and month").font = Font(bold=True, size=12)
+        ws.cell(row=row - 1, column=1, value="Revenue by region and month").font = _font(bold=True, size=12)
         months = [m for m in pivot.columns if m != "Total"]
         _header(ws, row, ["Region", *[pd.Period(m).strftime("%b %Y") for m in months], "Total"])
         for i, (region, r) in enumerate(pivot.iterrows()):
@@ -415,15 +433,15 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
                 c = ws.cell(row=row + 1 + i, column=2 + j, value=float(r[m]))
                 c.number_format = MONEY
                 if m == "Total":
-                    c.font = Font(bold=True)
+                    c.font = _font(bold=True)
         tot_row = row + 1 + len(pivot)
-        ws.cell(row=tot_row, column=1, value="Total").font = Font(bold=True)
+        ws.cell(row=tot_row, column=1, value="Total").font = _font(bold=True)
         for j in range(len(months) + 1):
             letter = get_column_letter(2 + j)
             c = ws.cell(row=tot_row, column=2 + j, value=f"=SUM({letter}{row + 1}:{letter}{tot_row - 1})")
             own_formulas.add(c.coordinate)
             c.number_format = MONEY
-            c.font = Font(bold=True)
+            c.font = _font(bold=True)
             c.border = Border(top=THIN)
 
         # Monthly revenue chart, one bar series per region, from the table above.
@@ -433,6 +451,9 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
         chart.overlap = 100
         chart.title = "Monthly revenue by region"
         chart.y_axis.numFmt = "#,##0"
+        # openpyxl leaves the axes' "delete" flag unset, which Excel reads as hidden: no months, no amounts.
+        chart.x_axis.delete = False
+        chart.y_axis.delete = False
         chart.height, chart.width = 8, 18
         data_ref = Reference(ws, min_col=1, max_col=1 + len(months), min_row=row + 1, max_row=tot_row - 1)
         chart.add_data(data_ref, from_rows=True, titles_from_data=True)
@@ -440,7 +461,7 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
         ws.add_chart(chart, f"A{tot_row + 3}")
 
         top_row = tot_row + 21
-        ws.cell(row=top_row - 1, column=1, value="Top 10 products").font = Font(bold=True, size=12)
+        ws.cell(row=top_row - 1, column=1, value="Top 10 products").font = _font(bold=True, size=12)
         _header(ws, top_row, ["Product", "Units", "Revenue", "Share"])
         top = d.groupby("product").agg(units=("quantity", "sum"), revenue=("revenue", "sum")).sort_values("revenue", ascending=False).head(10)
         total = d["revenue"].sum()
@@ -500,6 +521,7 @@ def write_excel(result: ReportResult, title: str = "Sales report") -> bytes:
     for sheet in (wd, wi, wsrc):
         keep_as_text(sheet)
 
+    _plain_fonts(wb)
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
