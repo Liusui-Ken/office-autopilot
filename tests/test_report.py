@@ -394,3 +394,11 @@ def test_excel_unicode_text_files_are_read():
     res = build_report([("export.txt.csv", io.BytesIO(raw))])
     assert list(res.data["product"]) == ["Café crème", "濾杯"]
     assert res.summary["revenue"] == 15.0
+
+
+def test_two_excel_files_with_the_same_name_are_both_read_as_excel():
+    a = xlsx([["date", "product", "qty", "price"], ["2026-07-01", "Kettle", 1, 10]])
+    b = xlsx([["date", "product", "qty", "price"], ["2026-08-01", "Kettle", 1, 10]])
+    res = build_report([("sales.xlsx", a), ("sales.xlsx", b)])
+    assert res.summary["revenue"] == 20.0
+    assert not any("skipped" in i.action or "Could not read" in i.problem for i in res.issues)

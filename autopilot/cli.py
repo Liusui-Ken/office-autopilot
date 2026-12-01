@@ -50,10 +50,10 @@ def cmd_report(a: argparse.Namespace) -> int:
     mappings = None
     if extra:
         mappings = {}
-        for f in files:
+        for f, name in zip(files, report.unique_names([f.name for f in files])):
             raw = report.read_any(f)
             guessed = report.guess_mapping(list(raw.iloc[report.find_header(raw)].values))
-            mappings[f.name] = {**guessed, **extra}
+            mappings[name] = {**guessed, **extra}
     res = report.build_report([(f.name, f) for f in files], mappings)
     out = Path(a.output)
     out.parent.mkdir(parents=True, exist_ok=True)

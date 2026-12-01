@@ -57,3 +57,14 @@ def test_a_crash_has_its_own_exit_code(tmp_path, monkeypatch, capsys):
     clean.write_text("Date,Product,Qty,Price\n2026-07-01,Mug,1,5\n", encoding="utf-8")
     assert main(["report", str(clean), "-o", str(tmp_path / "c.xlsx")]) == 3
     assert "disk on fire" in capsys.readouterr().err
+
+
+def test_two_uploads_with_the_same_name_do_not_break_the_report_page(monkeypatch):
+    # Why: "sales.csv" from two branch folders is an everyday upload; the page used to crash.
+    import ui
+
+    south = (SAMPLES / "sales" / "south_branch_q3.csv").read_bytes()
+    monkeypatch.setattr(ui, "choose_files", lambda *a, **k: [("sales.csv", south), ("sales.csv", b"Date,Product,Qty,Price\n2026-07-01,Mug,1,5\n")])
+    at = page("report")
+    assert not at.exception
+    assert at.metric[1].value != "0"

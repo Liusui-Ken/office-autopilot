@@ -185,11 +185,23 @@ def _read_xlsx(src: str | Path | BinaryIO) -> dict[str, pd.DataFrame]:
     return out
 
 
-def read_sheets(src: str | Path | BinaryIO, name: str) -> list[tuple[str, pd.DataFrame]]:
-    """Every sheet with data, as (display name, table). A workbook with one sheet keeps the file name."""
-    if not _is_excel(name):
+def unique_names(names: list[str]) -> list[str]:
+    """Files with the same name (from different folders) stay apart: 'sales.csv', 'sales.csv (2)'."""
+    seen: dict[str, int] = {}
+    out = []
+    for n in names:
+        k = seen[n] = seen.get(n, 0) + 1
+        out.append(n if k == 1 else f"{n} ({k})")
+    return out
+
+
+def read_sheets(src: str | Path | BinaryIO, name: str, file_name: str | None = None) -> list[tuple[str, pd.DataFrame]]:
+    """Every sheet with data, as (display name, table). A workbook with one sheet keeps the file name.
+    `file_name` is the real name when `name` is a display name like 'sales.xlsx (2)'."""
+    kind = (file_name or name).lower()
+    if not _is_excel(kind):
         return [(name, _read_csv(src))]
-    if name.lower().endswith(".xls"):
+    if kind.endswith(".xls"):
         sheets = pd.read_excel(src, header=None, dtype=object, sheet_name=None)
     else:
         sheets = _read_xlsx(src)
@@ -552,13 +564,9 @@ def drop_duplicates(data: pd.DataFrame) -> tuple[pd.DataFrame, list[Issue]]:
 def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[str, dict[str, str]] | None = None) -> ReportResult:
     """Clean and merge files given as (display name, path or file object)."""
     frames, sources, issues = [], [], []
-    seen_names: dict[str, int] = {}
-    for original, src in files:
-        # Two files with the same name (from different folders) stay apart: "sales.csv (2)".
-        n = seen_names[original] = seen_names.get(original, 0) + 1
-        name = original if n == 1 else f"{original} ({n})"
+    for (original, src), name in zip(files, unique_names([n for n, _ in files])):
         try:
-            sheets = read_sheets(src, name)
+            sheets = read_sheets(src, name, original)
         except Exception as e:  # unreadable file: report it, carry on with the rest
             issues.append(Issue(name, None, f"Could not read the file ({e.__class__.__name__}: {e})", "File skipped."))
             continue

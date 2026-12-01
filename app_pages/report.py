@@ -33,8 +33,8 @@ def run(files: tuple[tuple[str, bytes], ...], mappings_json: str, title: str) ->
 mappings: dict[str, dict[str, str]] = {}
 with st.expander("Column matching", icon=":material/tune:"):
     st.caption("Columns are matched automatically. Change any that look wrong.")
-    for name, data in files:
-        headers, guessed, header_row = detect(name, data)
+    for (file_name, data), name in zip(files, report.unique_names([n for n, _ in files])):
+        headers, guessed, header_row = detect(file_name, data)
         st.markdown(f"**{name}** · header on row {header_row}")
         cols = st.columns(len(report.FIELDS))
         m = {}
