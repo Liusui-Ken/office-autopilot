@@ -14,7 +14,7 @@ from typing import BinaryIO
 import pandas as pd
 
 from .branding import Brand
-from .pdfbase import Doc
+from .pdfbase import Doc, cannot_print
 from .report import detect_day_first, parse_date, read_any
 from .safe import csv_text
 
@@ -47,7 +47,7 @@ def verification_code(c: Cert, secret: str) -> str:
     return f"{h[:4]}-{h[4:8]}".upper()
 
 
-def load_people(src: str | Path | BinaryIO, name: str | None = None, default_course: str = "", default_date: date | None = None, prefix: str = "CERT") -> tuple[list[Cert], list[str]]:
+def load_people(src: str | Path | BinaryIO, name: str | None = None, default_course: str = "", default_date: date | None = None, prefix: str = "CERT", brand: Brand | None = None) -> tuple[list[Cert], list[str]]:
     raw = read_any(src, name)
     headers = [str(h) for h in raw.iloc[0].values]
     cols: dict[str, str] = {}
@@ -75,6 +75,10 @@ def load_people(src: str | Path | BinaryIO, name: str | None = None, default_cou
         course = val(r, "course") or default_course
         if not course:
             problems.append(f"Row {row} ({nm}): no course, skipped")
+            continue
+        why = cannot_print(brand or Brand(), nm, course)
+        if why:
+            problems.append(f"Row {row} ({nm}): {why}. Skipped")
             continue
         on = parse_date(r[cols["date"]], day_first) if "date" in cols else None
         if on is None and val(r, "date"):

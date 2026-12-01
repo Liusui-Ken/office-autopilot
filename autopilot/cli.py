@@ -91,7 +91,7 @@ def cmd_invoices(a: argparse.Namespace) -> int:
 def cmd_certificates(a: argparse.Namespace) -> int:
     brand = load_brand(a.brand)
     on = date.fromisoformat(a.date) if a.date else None
-    certs, problems = certificates.load_people(a.file, default_course=a.course or "", default_date=on, prefix=a.prefix)
+    certs, problems = certificates.load_people(a.file, default_course=a.course or "", default_date=on, prefix=a.prefix, brand=brand)
     for p in problems:
         print(f"  {p}", file=sys.stderr)
     if not certs:

@@ -21,7 +21,7 @@ if not files:
     st.stop()
 
 name, data = files[0]
-certs, problems = certificates.load_people(io.BytesIO(data), name, default_course=course, default_date=on, prefix=prefix or "CERT")
+certs, problems = certificates.load_people(io.BytesIO(data), name, default_course=course, default_date=on, prefix=prefix or "CERT", brand=brand)
 # A private word mixed into verification codes; set it in .streamlit/secrets.toml for real use.
 try:
     secret = str(st.secrets.get("certificate_secret", ""))

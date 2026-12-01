@@ -19,7 +19,7 @@ import pandas as pd
 from fpdf.fonts import FontFace
 
 from .branding import Brand
-from .pdfbase import Doc, money
+from .pdfbase import Doc, cannot_print, money
 from .report import ambiguous_number, detect_day_first, detect_decimal_comma, parse_date, parse_number, read_any
 from .safe import csv_text
 
@@ -192,6 +192,9 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
             issues.append(f"tax rate {_s(get(r, 'tax_rate'))!r} is not a believable rate (0–50 %)")
         if not _s(get(r, "description")):
             issues.append("no description")
+        why = cannot_print(brand, *(get(r, f) for f in ("customer", "email", "address", "description")))
+        if why:
+            issues.append(why)
         if qty is None:
             issues.append(f"quantity {_s(get(r, 'quantity'))!r} is not a number")
         if price is None:
