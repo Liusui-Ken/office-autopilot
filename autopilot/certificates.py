@@ -56,18 +56,27 @@ def load_people(src: str | Path | BinaryIO, name: str | None = None, default_cou
             if h not in cols.values() and re.sub(r"[^a-z]", "", h.lower()) in syn:
                 cols[f] = h
                 break
-    if "name" not in cols:
+    # A name split over two columns ("Name" + "Surname", "First name" + "Last name") is put back together,
+    # unless a full-name column already holds all of it.
+    norm = {h: re.sub(r"[^a-z]", "", h.lower()) for h in headers}
+    last = next((h for h in headers if norm[h] in {"lastname", "surname", "familyname"}), None)
+    first = next((h for h in headers if norm[h] in {"firstname", "givenname", "forename"}), None)
+    if first is None and cols.get("name") and norm[cols["name"]] == "name":
+        first = cols["name"]
+    name_cols = [first, last] if first and last and cols.get("name", first) == first else [cols["name"]] if "name" in cols else []
+    if not name_cols:
         return [], [f"No name column found. Columns: {', '.join(headers)}"]
     body = raw.iloc[1:].reset_index(drop=True)
     body.columns = headers
-    val = lambda r, f: ("" if f not in cols or pd.isna(r[cols[f]]) else re.sub(r"\s+", " ", str(r[cols[f]])).strip())  # noqa: E731
+    cell = lambda r, h: "" if pd.isna(r[h]) else re.sub(r"\s+", " ", str(r[h])).strip()  # noqa: E731
+    val = lambda r, f: cell(r, cols[f]) if f in cols else ""  # noqa: E731
     out, problems, seen = [], [], set()
     year = (default_date or date.today()).year
     # 21/11/2026 anywhere in the list means all its slash dates are day-first.
     day_first = detect_day_first(list(body[cols["date"]].values)) if "date" in cols else None
     for i, r in body.iterrows():
         row = int(i) + 2
-        nm = val(r, "name")
+        nm = " ".join(x for x in (cell(r, h) for h in name_cols) if x)
         if not nm:
             if any(str(v).strip() and str(v) != "nan" for v in r.values):
                 problems.append(f"Row {row}: no name, skipped")

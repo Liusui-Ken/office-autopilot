@@ -301,3 +301,14 @@ def test_an_invoice_with_text_the_pdf_cannot_show_is_held_back():
     assert [i.number for i in invs] == ["INV-803"]
     assert {p.invoice for p in problems} == {"INV-801", "INV-802"}
     assert all("font" in p.message for p in problems)
+
+
+def test_first_and_last_name_in_two_columns_both_go_on_the_certificate():
+    # Why: sign-up forms often split the name; a certificate for "Ana" instead of "Ana Silva" is unusable.
+    for head in ("Name,Surname", "First name,Last name", "Given name,Family name"):
+        f = csv_file(f"{head},Course\nAna,Silva,First Aid\nBo,,First Aid")
+        people, problems = certificates.load_people(f, "people.csv")
+        assert [p.name for p in people] == ["Ana Silva", "Bo"], head
+    # A full-name column already has everything; a surname column next to it is not added twice.
+    f = csv_file("Full name,Surname,Course\nAna Silva,Silva,First Aid")
+    assert [p.name for p in certificates.load_people(f, "people.csv")[0]] == ["Ana Silva"]
