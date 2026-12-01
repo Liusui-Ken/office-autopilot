@@ -318,7 +318,9 @@ def ambiguous_number(v: object) -> bool:
     return isinstance(v, str) and bool(re.fullmatch(r"[1-9]\d{0,2}[.,]\d{3}", _bare(v).strip("()+-")))
 
 
-_DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%B %d, %Y", "%d %B %Y"]
+_DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%B %d, %Y", "%d %B %Y", "%d-%b-%y", "%d.%m.%y"]
+# A time after the date ("14:30", "2:30 PM", "T14:30:00.000+0000"): the sale's date is the part before it.
+_TIME = re.compile(r"(?:[T ]|,\s*)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[ap]\.?m\.?)?\s*(?:z|utc|gmt|[+-]\d{2}:?\d{2})?$", re.I)
 
 
 def detect_day_first(values: list[object]) -> bool | None:
@@ -357,7 +359,7 @@ def parse_date(v: object, day_first: bool | None) -> date | None:
             return date(y, mo, d)
         except ValueError:
             return None
-    s = s.split("T")[0].split(" 00:00")[0]
+    s = _TIME.sub("", s).strip()
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(s, fmt).date()

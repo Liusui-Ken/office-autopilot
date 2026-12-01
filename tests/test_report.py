@@ -414,3 +414,14 @@ def test_a_big_export_with_missing_columns_finishes_quickly():
     res = build_report([("year.csv", csv("order,date,product,qty,price\n" + lines))])
     assert time.perf_counter() - start < 15
     assert len(res.data) == 40_000 and res.summary["orders"] == 40_000
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["2026-07-13 14:30:00", "2026-07-13 14:30", "2026/07/13 14:30:05", "13.07.2026 14:30", "13-Jul-26", "13 Jul 2026 14:30", "Jul 13, 2026 2:30 PM", "2026-07-13T14:30:00.000+0000", "13/07/2026 14:30"],
+)
+def test_dates_with_a_time_or_a_short_year_are_read(raw):
+    # Why: POS and web-shop exports stamp every sale with a time; the whole file used to be thrown out.
+    f = csv(f'Date,Product,Qty,Price\n"{raw}",Mug,1,5\n"20/07/2026",Mug,1,5')
+    res = build_report([("pos.csv", f)])
+    assert list(res.data["date"].dt.date) == [date(2026, 7, 13), date(2026, 7, 20)], [i.problem for i in res.issues]

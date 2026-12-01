@@ -312,3 +312,9 @@ def test_first_and_last_name_in_two_columns_both_go_on_the_certificate():
     # A full-name column already has everything; a surname column next to it is not added twice.
     f = csv_file("Full name,Surname,Course\nAna Silva,Silva,First Aid")
     assert [p.name for p in certificates.load_people(f, "people.csv")[0]] == ["Ana Silva"]
+
+
+def test_a_completion_date_with_a_time_is_read():
+    f = csv_file("Name,Course,Completed on\nAna Silva,First Aid,13.07.2026 14:30\nBo Lee,First Aid,2026-07-14 09:00:00")
+    people, problems = certificates.load_people(f, "people.csv")
+    assert [p.on for p in people] == [date(2026, 7, 13), date(2026, 7, 14)] and not problems
