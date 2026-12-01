@@ -425,7 +425,9 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
         issues.append(Issue(name, None, f"No column found for {', '.join(LABELS[f] for f in missing)}", "File skipped. Map the columns by hand and run again."))
         return pd.DataFrame(columns=FIELDS + ["source", "source_row"]), info, issues
 
-    col = lambda f: body[mapping[f]] if f in mapping else pd.Series([None] * len(body))  # noqa: E731
+    # Each column read once: building a missing column again for every row made big files take minutes.
+    columns = {f: body[mapping[f]] if f in mapping else pd.Series([None] * len(body), dtype=object) for f in FIELDS}
+    col = columns.__getitem__
     info.currencies = currencies_in(mapping["unit_price"]).union(*(currencies_in(v) for v in col("unit_price").values if isinstance(v, str)))
     # Also a money format on the price cells in Excel, and a separate "Currency" column (USD, EUR...).
     info.currencies |= raw.attrs.get("currencies", {}).get(headers.index(mapping["unit_price"]), set())
@@ -445,12 +447,15 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
     dc_price = detect_decimal_comma(list(col("unit_price").values))
     out = []
     no_region: list[int] = []
+    values = {f: list(columns[f].values) for f in FIELDS}
+    all_rows = body.values.tolist()
     for i in range(len(body)):
         excel_row = hdr + 2 + i
-        cells = {f: col(f).iloc[i] for f in FIELDS}
-        texts = [_text(v) for v in body.iloc[i].values]
+        cells = {f: values[f][i] for f in FIELDS}
+        texts = [_text(v) for v in all_rows[i]]
         if not any(texts):
             continue  # blank line: dropped quietly, nothing to report
+        info.rows_read += 1
         # A cell that is exactly "Total" / "Subtotal" / "Grand total" marks a totals line, not a sale.
         if any(re.fullmatch(r"(grand |sub)?totals?:?", t, re.I) for t in texts):
             issues.append(Issue(name, excel_row, "Totals row", "Dropped (the report calculates its own totals)."))
@@ -496,7 +501,6 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
     if no_region:
         shown = ", ".join(map(str, no_region[:12])) + ("…" if len(no_region) > 12 else "")
         issues.append(Issue(name, None, f"No region on {len(no_region)} rows ({shown})", f"Filled with {region_default!r}" + (" (the only region in this file)." if len(filled) == 1 else " from the file name.")))
-    info.rows_read = int(sum(1 for i in range(len(body)) if any(_text(v) for v in body.iloc[i].values)))
     df = pd.DataFrame(out, columns=FIELDS + ["auto_id", "source", "source_row"])
     return df, info, issues
 
@@ -513,29 +517,36 @@ def drop_duplicates(data: pd.DataFrame) -> tuple[pd.DataFrame, list[Issue]]:
     Rows with no order number get one made from the file name and row, so they only match when the
     same file is added twice.
     """
+    # Plain lists, one pass: grouping in pandas took half a minute on 40,000 single-line orders.
     issues: list[Issue] = []
-    lines = lambda g: tuple(sorted(zip(g["date"], g["customer"], g["product"], g["quantity"], g["unit_price"])))  # noqa: E731
-    drop: list[int] = []
+    src, oid, row, auto = (data[c].tolist() for c in ("source", "order_id", "source_row", "auto_id"))
+    line = list(zip(data["date"], data["customer"], data["product"], data["quantity"], data["unit_price"]))
+    drop: set[int] = set()  # positions
 
-    block = ((data["source"] != data["source"].shift()) | (data["order_id"] != data["order_id"].shift())).cumsum()
     earlier: dict[tuple, dict[tuple, list[int]]] = {}  # (file, order) -> line -> rows not yet matched
-    for _, g in data.groupby(block, sort=False):
-        seen = earlier.setdefault((g["source"].iat[0], g["order_id"].iat[0]), {})
+    k = 0
+    while k < len(line):
+        end = k
+        while end < len(line) and src[end] == src[k] and oid[end] == oid[k]:
+            end += 1  # one block: the order's lines that sit together
+        seen = earlier.setdefault((src[k], oid[k]), {})
         mine: dict[tuple, list[int]] = {}
-        for i, line in zip(g.index, zip(g["date"], g["customer"], g["product"], g["quantity"], g["unit_price"])):
-            if seen.get(line):
-                first = seen[line].pop(0)
-                issues.append(Issue(data.at[i, "source"], int(data.at[i, "source_row"]), f"Duplicate of order {data.at[i, 'order_id']} (same file, row {first})", "Dropped."))
-                drop.append(i)
+        for p in range(k, end):
+            if seen.get(line[p]):
+                issues.append(Issue(src[p], int(row[p]), f"Duplicate of order {oid[p]} (same file, row {seen[line[p]].pop(0)})", "Dropped."))
+                drop.add(p)
             else:
-                mine.setdefault(line, []).append(int(data.at[i, "source_row"]))
-        for line, rows in mine.items():
-            seen.setdefault(line, []).extend(rows)
+                mine.setdefault(line[p], []).append(int(row[p]))
+        for ln, rows in mine.items():
+            seen.setdefault(ln, []).extend(rows)
+        k = end
 
-    kept = data.drop(index=drop)
-    orders: dict[str, dict[str, pd.DataFrame]] = {}
-    for (src, oid), g in kept.groupby(["source", "order_id"], sort=False):
-        orders.setdefault(src, {})[oid] = g
+    orders: dict[str, dict[str, list[int]]] = {}  # file -> order -> positions
+    for p in range(len(line)):
+        if p not in drop:
+            orders.setdefault(src[p], {}).setdefault(oid[p], []).append(p)
+    lines = lambda ps: tuple(sorted(line[p] for p in ps))  # noqa: E731
+    shown = lambda ids: ", ".join(ids[:5]) + ("…" if len(ids) > 5 else "")  # noqa: E731
     names = list(orders)
     gone: set[tuple[str, str]] = set()
     for j, t in enumerate(names):
@@ -545,20 +556,18 @@ def drop_duplicates(data: pd.DataFrame) -> tuple[pd.DataFrame, list[Issue]]:
                 continue
             same = [o for o in shared if lines(orders[t][o]) == lines(orders[s][o])]
             differ = [o for o in shared if o not in same]
-            shown = lambda ids: ", ".join(ids[:5]) + ("…" if len(ids) > 5 else "")  # noqa: E731
             if len(same) > len(differ):  # an overlapping export: drop the repeats
                 for o in same:
                     gone.add((t, o))
-                    g = orders[t][o]
-                    first = int(orders[s][o]["source_row"].iat[0])
-                    for i in g.index:
-                        issues.append(Issue(t, int(g.at[i, "source_row"]), f"Duplicate of order {o} ({s} row {first})", "Dropped."))
-                    drop.extend(g.index)
+                    first = int(row[orders[s][o][0]])
+                    for p in orders[t][o]:
+                        issues.append(Issue(t, int(row[p]), f"Duplicate of order {o} ({s} row {first})", "Dropped."))
+                        drop.add(p)
                 if differ:
                     issues.append(Issue(t, None, f"Orders {shown(differ)} are also in {s} but with different lines", "Kept both versions. Check which one is right and delete the other."))
-            elif not data.loc[orders[t][shared[0]].index[0], "auto_id"]:
+            elif not auto[orders[t][shared[0]][0]]:
                 issues.append(Issue(t, None, f"Order numbers {shown(shared)} are also used in {s} for different sales", "Counted as separate orders (each file seems to number its own)."))
-    return data.drop(index=drop).copy(), issues
+    return data.drop(index=data.index[sorted(drop)]).copy(), issues
 
 
 def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[str, dict[str, str]] | None = None) -> ReportResult:

@@ -402,3 +402,15 @@ def test_two_excel_files_with_the_same_name_are_both_read_as_excel():
     res = build_report([("sales.xlsx", a), ("sales.xlsx", b)])
     assert res.summary["revenue"] == 20.0
     assert not any("skipped" in i.action or "Could not read" in i.problem for i in res.issues)
+
+
+def test_a_big_export_with_missing_columns_finishes_quickly():
+    # Why: a year of POS data is tens of thousands of rows; with no customer or region column it used
+    # to take almost two minutes for 40,000 rows (every row rebuilt the missing columns).
+    import time
+
+    lines = "\n".join(f"{1000 + i},2026-{1 + i % 12:02d}-{1 + i % 28:02d},Item {i % 50},{1 + i % 3},{5 + i % 7}.50" for i in range(40_000))
+    start = time.perf_counter()
+    res = build_report([("year.csv", csv("order,date,product,qty,price\n" + lines))])
+    assert time.perf_counter() - start < 15
+    assert len(res.data) == 40_000 and res.summary["orders"] == 40_000
