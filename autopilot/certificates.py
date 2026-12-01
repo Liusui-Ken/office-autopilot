@@ -15,7 +15,7 @@ import pandas as pd
 
 from .branding import Brand
 from .pdfbase import Doc
-from .report import parse_date, read_any
+from .report import detect_day_first, parse_date, read_any
 from .safe import csv_text
 
 COLUMNS = {
@@ -63,6 +63,8 @@ def load_people(src: str | Path | BinaryIO, name: str | None = None, default_cou
     val = lambda r, f: ("" if f not in cols or pd.isna(r[cols[f]]) else re.sub(r"\s+", " ", str(r[cols[f]])).strip())  # noqa: E731
     out, problems, seen = [], [], set()
     year = (default_date or date.today()).year
+    # 21/11/2026 anywhere in the list means all its slash dates are day-first.
+    day_first = detect_day_first(list(body[cols["date"]].values)) if "date" in cols else None
     for i, r in body.iterrows():
         row = int(i) + 2
         nm = val(r, "name")
@@ -74,7 +76,11 @@ def load_people(src: str | Path | BinaryIO, name: str | None = None, default_cou
         if not course:
             problems.append(f"Row {row} ({nm}): no course, skipped")
             continue
-        on = parse_date(r[cols["date"]], None) if "date" in cols else None
+        on = parse_date(r[cols["date"]], day_first) if "date" in cols else None
+        if on is None and val(r, "date"):
+            # A blank date takes the default; a date nobody can read must not be replaced quietly.
+            problems.append(f"Row {row} ({nm}): date {val(r, 'date')!r} is not a date, skipped")
+            continue
         on = on or default_date or date.today()
         key = (nm.casefold(), course.casefold())
         if key in seen:

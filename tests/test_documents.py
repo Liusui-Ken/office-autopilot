@@ -129,3 +129,50 @@ def test_csv_lists_keep_formula_looking_names_as_text():
     text = z.read("invoice_register.csv").decode()
     assert "'=1+2" in text and "'@SUM(1)" in text
     assert "\n=1+2" not in text and ",=1+2" not in text
+
+
+def csv_file(text: str) -> io.BytesIO:
+    buf = io.BytesIO(text.encode())
+    buf.name = "items.csv"
+    return buf
+
+
+def test_prices_written_the_european_way_are_billed_correctly():
+    # Why: "1.234,50" read as 1.2345 bills a customer 1.23 instead of 1,234.50, and "12,5"
+    # read as 125 bills ten times too much. Either one goes out on a real invoice.
+    f = csv_file("Invoice;Date;Customer;Description;Qty;Unit price;Tax rate\nA-1;2026-11-02;Cafe;Design;1;1.234,50;0\nA-1;2026-11-02;Cafe;Hours;2;12,5;0")
+    (inv,), problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert not problems
+    assert [ln.unit_price for ln in inv.lines] == [Decimal("1234.50"), Decimal("12.5")]
+    assert inv.total == Decimal("1259.50")
+
+
+def test_a_discount_in_brackets_is_subtracted():
+    # Why: accounting exports write credits as (50.00); adding it instead charges the customer 100 extra.
+    f = sheet([HEAD, ["A-1", "2026-11-02", "Cafe", "Design", 1, 100, 0], ["A-1", "2026-11-02", "Cafe", "Discount", 1, "(50.00)", 0]])
+    (inv,), _ = invoices.load_invoices(f, BRAND)
+    assert inv.total == Decimal("50.00")
+
+
+def test_day_first_dates_are_read_and_unreadable_dates_hold_the_invoice():
+    # Why: an invoice dated "today" instead of 13 July looks overdue or not yet due, and the
+    # customer's accounts team rejects it. A date nobody can read must not be replaced quietly.
+    f = sheet([HEAD, ["A-1", "13/07/2026", "Cafe", "Design", 1, 100, 0], ["A-2", "next tuesday", "Deli", "Logo", 1, 50, 0]])
+    invs, problems = invoices.load_invoices(f, BRAND, today=date(2026, 12, 1))
+    assert [(i.number, i.issued) for i in invs] == [("A-1", date(2026, 7, 13))]
+    assert problems[0].invoice == "A-2" and "date" in problems[0].message
+
+
+def test_a_title_line_above_the_headers_is_skipped():
+    f = sheet([["November invoices"], HEAD, ["A-1", "2026-11-02", "Cafe", "Design", 1, 100, 0]])
+    (inv,), problems = invoices.load_invoices(f, BRAND)
+    assert not problems and inv.total == Decimal("100.00")
+
+
+def test_certificate_dates_are_read_day_first_and_unreadable_ones_are_not_replaced():
+    # Why: a certificate dated the day it was printed, instead of the day the course ended,
+    # is a wrong official document; it must be either right or held back.
+    f = csv_file("Name,Course,Completed on\nAna Silva,First Aid,21/11/2026\nBo Lee,First Aid,sometime in november")
+    people, problems = certificates.load_people(f, "people.csv", default_date=date(2026, 12, 1))
+    assert [(p.name, p.on) for p in people] == [("Ana Silva", date(2026, 11, 21))]
+    assert any("Bo Lee" in p and "date" in p for p in problems)

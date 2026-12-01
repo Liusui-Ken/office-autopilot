@@ -20,7 +20,7 @@ from fpdf.fonts import FontFace
 
 from .branding import Brand
 from .pdfbase import Doc, money
-from .report import parse_date, read_any
+from .report import detect_day_first, parse_date, parse_number, read_any
 from .safe import csv_text
 
 CENT = Decimal("0.01")
@@ -40,11 +40,12 @@ REQUIRED = ["invoice_no", "customer", "description", "quantity", "unit_price"]
 
 
 def _d(v: object) -> Decimal | None:
-    if v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() == "":
+    """Money and quantities as written in real sheets: "$1,234.50", "1.234,50 €", "12,5", "(50.00)"."""
+    x = parse_number(v)
+    if x is None:
         return None
-    s = re.sub(r"[^\d.\-]", "", str(v).replace(",", ""))
     try:
-        return Decimal(s)
+        return Decimal(repr(x))
     except InvalidOperation:
         return None
 
@@ -110,26 +111,36 @@ class Problem:
 def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = None, today: date | None = None) -> tuple[list[Invoice], list[Problem]]:
     """Group line items into invoices. Invoices with a bad line are skipped whole, never half-printed."""
     raw = read_any(src, name)
-    headers = [str(h) for h in raw.iloc[0].values]
-    norm = {h: re.sub(r"[^a-z#%]", "", h.lower()) for h in headers}
-    cols: dict[str, str] = {}
-    for f, syn in COLUMNS.items():
-        for h in headers:
-            if h not in cols.values() and norm[h] in syn:
-                cols[f] = h
-                break
+
+    def match(headers: list[str]) -> dict[str, str]:
+        norm = {h: re.sub(r"[^a-z#%]", "", h.lower()) for h in headers}
+        cols: dict[str, str] = {}
+        for f, syn in COLUMNS.items():
+            for h in headers:
+                if h not in cols.values() and norm[h] in syn:
+                    cols[f] = h
+                    break
+        return cols
+
+    # The header is the first of the top rows that names most columns (a title line may sit above it).
+    top = [[str(h) for h in raw.iloc[i].values] for i in range(min(10, len(raw)))]
+    hdr = max(range(len(top)), key=lambda i: (len(match(top[i])), -i)) if top else 0
+    headers = top[hdr] if top else []
+    cols = match(headers)
     missing = [f for f in REQUIRED if f not in cols]
     if missing:
         return [], [Problem(None, "", f"Missing column(s): {', '.join(missing)}. Found: {', '.join(headers)}")]
-    body = raw.iloc[1:].reset_index(drop=True)
+    body = raw.iloc[hdr + 1 :].reset_index(drop=True)
     body.columns = headers
     get = lambda r, f: r[cols[f]] if f in cols else None  # noqa: E731
+    # 13/07/2026 anywhere in the sheet means all its slash dates are day-first.
+    day_first = detect_day_first([get(r, f) for _, r in body.iterrows() for f in ("date", "due_date")])
 
     invoices: dict[str, Invoice] = {}
     bad: dict[str, list[Problem]] = {}
     today = today or date.today()
     for i, r in body.iterrows():
-        row = int(i) + 2
+        row = int(i) + hdr + 2
         if not any(_s(v) for v in r.values):
             continue
         no = _s(get(r, "invoice_no"))
@@ -147,8 +158,16 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
             issues.append(f"quantity {_s(get(r, 'quantity'))!r} is not a number")
         if price is None:
             issues.append(f"price {_s(get(r, 'unit_price'))!r} is not a number")
-        issued = parse_date(get(r, "date"), None) or today
-        due = parse_date(get(r, "due_date"), None) or issued + timedelta(days=brand.payment_terms_days)
+        issued_text, due_text = _s(get(r, "date")), _s(get(r, "due_date"))
+        issued = parse_date(get(r, "date"), day_first)
+        due = parse_date(get(r, "due_date"), day_first)
+        # A blank date means "today"; a date nobody can read must not be replaced quietly.
+        if issued_text and issued is None:
+            issues.append(f"date {issued_text!r} is not a date")
+        if due_text and due is None:
+            issues.append(f"due date {due_text!r} is not a date")
+        issued = issued or today
+        due = due or issued + timedelta(days=brand.payment_terms_days)
         customer = _s(get(r, "customer"))
         inv = invoices.get(no)
         if inv is None:

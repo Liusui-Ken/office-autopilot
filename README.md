@@ -46,6 +46,8 @@ Real exports never line up. This handles, automatically:
 One row per line item; rows with the same invoice number become one invoice.
 
 - Exact money: Decimal arithmetic, rounded half-up per line, so the PDF always adds up.
+- Prices as people write them: `$1,234.50`, `1.234,50 €`, `12,5`, and discounts in brackets `(50.00)`.
+- Day-first dates (`13/07/2026`) are read correctly; a date that can't be read holds the invoice back instead of becoming today's date.
 - Tax per line (blank = default rate, `0` = exempt, `8` or `0.08` both mean 8 %), several rates on one invoice.
 - Due date from the sheet or from your payment terms.
 - **An invoice with a bad line is held back whole** and reported, never sent half-filled.
@@ -106,7 +108,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 pytest
 ```
 
-47 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
+52 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
 
 ## Tech
 
