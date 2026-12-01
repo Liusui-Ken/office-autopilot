@@ -67,7 +67,8 @@ def cmd_report(a: argparse.Namespace) -> int:
         for it in res.issues[:8]:
             print(f"  {it.source} row {it.row or '-'}: {it.problem} -> {it.action}")
     print(f"Saved {out}")
-    return 1 if any(i.action.startswith("File skipped") for i in res.issues) else 0
+    # Fixed spellings, totals lines and repeats are routine; a file or a row of sales left out is not.
+    return 1 if any(i.action.startswith("File skipped") or i.action == "Row dropped." for i in res.issues) else 0
 
 
 def cmd_invoices(a: argparse.Namespace) -> int:
@@ -139,3 +140,6 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
+    except Exception as e:  # a bug, not bad input: a scheduler must not mistake it for "done with skips"
+        print(f"Unexpected error ({e.__class__.__name__}): {e}", file=sys.stderr)
+        return 3

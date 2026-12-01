@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -20,6 +21,7 @@ from typing import BinaryIO
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -137,11 +139,11 @@ def _read_csv(src: str | Path | BinaryIO) -> pd.DataFrame:
     raw = src.read() if hasattr(src, "read") else Path(src).read_bytes()
     text = _decode(raw) if isinstance(raw, bytes) else raw
     # Decide the separator from the first lines that use one, so a title line ("Sales Q3") on
-    # line 1 doesn't decide it. Decimal commas ("10,50") appear only in data rows, so lines
-    # (not characters) are counted.
-    lines = [ln for ln in text.splitlines()[:20] if ";" in ln or "," in ln]
-    semi = sum(ln.count(";") > ln.count(",") for ln in lines)
-    sep = ";" if semi > len(lines) / 2 else ","
+    # line 1 doesn't decide it. Decimal commas ("10,50") appear only in data rows, so each line
+    # votes for the separator it uses most (a comma wins a tie), and the most votes win.
+    lines = [ln for ln in text.splitlines()[:20] if any(c in ln for c in ",;\t")]
+    votes = Counter(max(",;\t", key=ln.count) for ln in lines)
+    sep = votes.most_common(1)[0][0] if votes else ","
     rows = list(csv.reader(io.StringIO(text), delimiter=sep))
     width = max((len(r) for r in rows), default=0)
     return pd.DataFrame([r + [""] * (width - len(r)) for r in rows], dtype=object)
@@ -385,9 +387,10 @@ def region_from_name(name: str) -> str:
 
 
 def _text(v: object) -> str:
+    """Cell text with spaces tidied and invisible control characters (which Excel refuses) removed."""
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return ""
-    return re.sub(r"\s+", " ", str(v)).strip()
+    return re.sub(r"\s+", " ", ILLEGAL_CHARACTERS_RE.sub("", str(v))).strip()
 
 
 # ---------------------------------------------------------------- cleaning
@@ -395,7 +398,7 @@ def _text(v: object) -> str:
 
 def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = None, default_region: str | None = None) -> tuple[pd.DataFrame, SourceInfo, list[Issue]]:
     hdr = find_header(raw)
-    headers = [str(h) for h in raw.iloc[hdr].values]
+    headers = [ILLEGAL_CHARACTERS_RE.sub("", str(h)) for h in raw.iloc[hdr].values]
     body = raw.iloc[hdr + 1 :].reset_index(drop=True)
     body.columns = headers
     # A mapping chosen for another sheet of the same workbook may name columns this one lacks.

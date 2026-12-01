@@ -10,7 +10,11 @@ SAMPLES = ROOT / "samples" / "input"
 
 def test_cli_exit_codes_tell_a_scheduler_what_happened(tmp_path):
     # Why: when this runs unattended, the exit code is the only signal that something needs a person.
-    assert main(["report", str(SAMPLES / "sales" / "*"), "-o", str(tmp_path / "r.xlsx")]) == 0
+    clean = tmp_path / "clean.csv"
+    clean.write_text("Date,Product,Qty,Price\n2026-07-01,Mug,1,5\n", encoding="utf-8")
+    assert main(["report", str(clean), "-o", str(tmp_path / "c.xlsx")]) == 0
+    # The sample sales files have two unreadable rows: the report is made, but someone should look.
+    assert main(["report", str(SAMPLES / "sales" / "*"), "-o", str(tmp_path / "r.xlsx")]) == 1
     assert (tmp_path / "r.xlsx").stat().st_size > 5000
     # The sample invoice sheet has one invoice with a typo: done, but flagged.
     assert main(["invoices", str(SAMPLES / "invoice_items.xlsx"), "-o", str(tmp_path / "inv"), "--brand", str(SAMPLES / "brand.toml")]) == 1
@@ -39,3 +43,17 @@ def test_certificate_page_lists_everyone_once():
     at = page("certificates")
     assert not at.exception
     assert at.metric[0].value == "13"
+
+
+def test_a_crash_has_its_own_exit_code(tmp_path, monkeypatch, capsys):
+    # Why: "done, but some rows were left out" (1) and "the program broke" (3) need different responses.
+    from autopilot import report
+
+    def boom(*a, **k):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(report, "build_report", boom)
+    clean = tmp_path / "clean.csv"
+    clean.write_text("Date,Product,Qty,Price\n2026-07-01,Mug,1,5\n", encoding="utf-8")
+    assert main(["report", str(clean), "-o", str(tmp_path / "c.xlsx")]) == 3
+    assert "disk on fire" in capsys.readouterr().err

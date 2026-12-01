@@ -377,3 +377,20 @@ def test_western_accents_are_not_mistaken_for_chinese():
     text = "Date,Product,Qty,Price\n" + "\n".join(f"2026-07-0{i + 1},{n},1,5" for i, n in enumerate(names))
     res = build_report([("eu.csv", io.BytesIO(text.encode("cp1252")))])
     assert list(res.data.sort_values("date")["product"]) == names
+
+
+def test_invisible_control_characters_do_not_crash_the_report():
+    # Why: POS systems leave bell / escape characters in product names; Excel refuses them, and the
+    # whole report used to fail on one bad cell.
+    res = build_report([("pos.csv", csv("Date,Product,Qty,Price\n2026-07-01,Mug\x07 blue\x1b,1,5"))])
+    assert res.data["product"].iloc[0] == "Mug blue"
+    wb = load_workbook(io.BytesIO(write_excel(res)))
+    assert wb["Data"]["D2"].value == "Mug blue"
+
+
+def test_excel_unicode_text_files_are_read():
+    # Why: Excel's "Unicode Text" save is UTF-16 with tabs between columns.
+    raw = "Date\tProduct\tQty\tPrice\n2026-07-01\tCafé crème\t2\t5,50\n2026-07-02\t濾杯\t1\t4".encode("utf-16")
+    res = build_report([("export.txt.csv", io.BytesIO(raw))])
+    assert list(res.data["product"]) == ["Café crème", "濾杯"]
+    assert res.summary["revenue"] == 15.0

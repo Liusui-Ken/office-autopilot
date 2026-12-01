@@ -63,7 +63,8 @@ One row per line item; rows with the same invoice number become one invoice.
 - Landscape certificate with border, company name, recipient, course, date and hours, signature line.
 - Sequential numbers (`CERT-2026-0001`) and a **verification code** derived from the details, so an edited certificate can be spotted.
 - Long names shrink to fit. Duplicates and blank names are skipped and listed.
-- Accented names work out of the box; letters outside Latin-1 are transliterated (Ł → L) rather than breaking the batch, or set a TTF font in `brand.toml` for full Unicode (Chinese, Arabic, Cyrillic…).
+- Accented names work out of the box (Ł prints as L). A name the font can't show (Chinese, Cyrillic, Greek…) is held back and listed, never printed as "???"; set a TTF font that has those letters in `brand.toml` to print them. Right-to-left scripts (Arabic, Hebrew) are held back for now. Invoices follow the same rule.
+- A list with first and last name in two columns ("Name" + "Surname") gets the full name.
 - Individual PDFs, one multi-page PDF for printing, and a CSV list.
 
 ![Certificates, dark mode](docs/screenshot-certificates-dark.png)
@@ -91,7 +92,7 @@ python -m autopilot invoices invoice_items.xlsx -o invoices/ --brand brand.toml
 python -m autopilot certificates attendees.csv -o certificates/ --brand brand.toml --course "First Aid" --date 2026-11-21
 ```
 
-Exit code `0` = done, `1` = done but something was skipped (printed on screen), `2` = nothing could be done. Windows Task Scheduler or cron can run these unattended and alert on a non-zero exit.
+Exit code `0` = done, `1` = done but something was left out (a file, a row of sales, an invoice or a certificate; printed on screen), `2` = nothing could be done (no files, bad settings), `3` = the program itself failed. Windows Task Scheduler or cron can run these unattended and alert on a non-zero exit.
 
 ### Company details
 
