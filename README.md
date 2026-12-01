@@ -20,14 +20,17 @@ Real exports never line up. This handles, automatically:
 |---|---|
 | Different column names (`Order Date` / `date` / `Purchased On`) | Matched to the right field; you can override any match in the app or with `--map` |
 | Title lines above the header | Header row found automatically |
+| A workbook with a sheet per month | Every sheet with data is read and listed separately |
+| CSV saved by Excel on Windows, or with `;` separators | Accents kept (`Café`), separator detected |
 | Money stored as text: `$1,129.00`, `1.234,50 €`, `(12.00)` | Converted to numbers |
 | Day-first dates (13/07/2026) in one file, ISO in another | Detected per file; truly ambiguous files are flagged |
 | A `TOTAL` line at the bottom | Dropped, never counted as a sale |
 | The same order exported twice, even across two files | Kept once; the report names both places it appeared |
-| `North` / `north ` / `NORTH` | One spelling |
+| `North` / `north ` / `NORTH` | One spelling (short codes like `US` keep their capitals) |
 | Blank region | Filled from the file's only region, or from the file name |
 | Unreadable rows (`n/a` quantity, missing date) | Dropped and listed with the row number you see in Excel |
 | A file missing key columns | Skipped with a clear message; the other files still run |
+| Prices in different currencies (`$` in one file, `€` in another) | Flagged: totals can't be trusted until converted |
 
 **Output:** one Excel workbook with
 
@@ -103,7 +106,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 pytest
 ```
 
-39 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
+47 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
 
 ## Tech
 

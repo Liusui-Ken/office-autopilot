@@ -8,6 +8,8 @@ it changed or dropped (with file and row number) so nothing disappears silently.
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 from copy import copy
 from dataclasses import dataclass, field
@@ -43,7 +45,9 @@ SYNONYMS: dict[str, set[str]] = {
     "date": {"date", "orderdate", "purchasedon", "purchasedate", "saledate", "invoicedate", "created", "createdat", "day"},
     "customer": {"customer", "customername", "client", "clientname", "buyer", "account", "company"},
     "product": {"product", "item", "sku", "skuproduct", "productname", "itemname", "description", "article"},
-    "quantity": {"qty", "quantity", "units", "unitssold", "pcs", "count", "amount"},
+    # Not "amount": in most exports that is money (the line total), and multiplying it by the price
+    # inflates revenue with nothing to show it went wrong.
+    "quantity": {"qty", "quantity", "units", "unitssold", "pcs", "count"},
     "unit_price": {"unitprice", "price", "priceeach", "unitcost", "rate", "pricecurrency", "price$", "priceusd"},
     "region": {"region", "area", "branch", "store", "channel", "territory", "market", "location"},
 }
@@ -69,6 +73,7 @@ class SourceInfo:
     rows_read: int = 0
     rows_kept: int = 0
     day_first: bool | None = None
+    currencies: set[str] = field(default_factory=set)  # symbols seen in prices or the price header
 
 
 @dataclass
@@ -98,15 +103,47 @@ class ReportResult:
 # ---------------------------------------------------------------- reading
 
 
-def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFrame:
-    """Read a CSV or Excel sheet with no header assumptions, everything as text."""
-    name = name or str(getattr(src, "name", src))
-    if name.lower().endswith((".xlsx", ".xlsm", ".xls")):
-        return pd.read_excel(src, header=None, dtype=object)
+def _is_excel(name: str) -> bool:
+    return name.lower().endswith((".xlsx", ".xlsm", ".xls"))
+
+
+def _read_csv(src: str | Path | BinaryIO) -> pd.DataFrame:
     raw = src.read() if hasattr(src, "read") else Path(src).read_bytes()
-    text = raw.decode("utf-8-sig", errors="replace") if isinstance(raw, bytes) else raw
-    sep = ";" if text.split("\n", 1)[0].count(";") > text.split("\n", 1)[0].count(",") else ","
-    return pd.read_csv(BytesIO(text.encode("utf-8")), header=None, dtype=object, sep=sep, keep_default_na=False, skip_blank_lines=False)
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")  # Excel's "CSV" on Windows
+    else:
+        text = raw
+    # Decide the separator from the first lines that use one, so a title line ("Sales Q3") on
+    # line 1 doesn't decide it. Decimal commas ("10,50") appear only in data rows, so lines
+    # (not characters) are counted.
+    lines = [ln for ln in text.splitlines()[:20] if ";" in ln or "," in ln]
+    semi = sum(ln.count(";") > ln.count(",") for ln in lines)
+    sep = ";" if semi > len(lines) / 2 else ","
+    rows = list(csv.reader(io.StringIO(text), delimiter=sep))
+    width = max((len(r) for r in rows), default=0)
+    return pd.DataFrame([r + [""] * (width - len(r)) for r in rows], dtype=object)
+
+
+def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFrame:
+    """Read a CSV or the first Excel sheet with no header assumptions, everything as text."""
+    name = name or str(getattr(src, "name", src))
+    if _is_excel(name):
+        return pd.read_excel(src, header=None, dtype=object)
+    return _read_csv(src)
+
+
+def read_sheets(src: str | Path | BinaryIO, name: str) -> list[tuple[str, pd.DataFrame]]:
+    """Every sheet with data, as (display name, table). A workbook with one sheet keeps the file name."""
+    if not _is_excel(name):
+        return [(name, _read_csv(src))]
+    sheets = pd.read_excel(src, header=None, dtype=object, sheet_name=None)
+    filled = [(s, df) for s, df in sheets.items() if not df.dropna(how="all").empty]
+    if len(filled) <= 1:
+        return [(name, filled[0][1] if filled else next(iter(sheets.values())))]
+    return [(f"{name} › {s}", df) for s, df in filled]
 
 
 def guess_mapping(headers: list[object]) -> dict[str, str]:
@@ -215,6 +252,15 @@ def parse_date(v: object, day_first: bool | None) -> date | None:
     return None
 
 
+_CURRENCY = {"$": "$", "usd": "$", "€": "€", "eur": "€", "£": "£", "gbp": "£", "¥": "¥", "jpy": "¥", "nt$": "NT$", "twd": "NT$"}
+_CURRENCY_RE = re.compile(r"nt\$|\$|€|£|¥|\b(?:usd|eur|gbp|jpy|twd)\b", re.I)
+
+
+def currencies_in(v: object) -> set[str]:
+    """'$1,129.00' -> {'$'}, '1.234,50 €' -> {'€'}, 'Price (EUR)' -> {'€'}."""
+    return {_CURRENCY[m.lower()] for m in _CURRENCY_RE.findall(str(v))}
+
+
 def region_from_name(name: str) -> str:
     """'online_store_q3_2026.xlsx' -> 'Online Store': the file name, minus periods and filler words."""
     words = re.split(r"[\s_\-.]+", Path(name).stem)
@@ -236,7 +282,10 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
     headers = [str(h) for h in raw.iloc[hdr].values]
     body = raw.iloc[hdr + 1 :].reset_index(drop=True)
     body.columns = headers
-    mapping = dict(mapping) if mapping else guess_mapping(headers)
+    # A mapping chosen for another sheet of the same workbook may name columns this one lacks.
+    if not mapping or not all(c in headers for c in mapping.values()):
+        mapping = guess_mapping(headers)
+    mapping = dict(mapping)
     info = SourceInfo(name=name, header_row=hdr + 1, mapping=mapping)
     issues: list[Issue] = []
 
@@ -246,6 +295,7 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
         return pd.DataFrame(columns=FIELDS + ["source", "source_row"]), info, issues
 
     col = lambda f: body[mapping[f]] if f in mapping else pd.Series([None] * len(body))  # noqa: E731
+    info.currencies = currencies_in(mapping["unit_price"]).union(*(currencies_in(v) for v in col("unit_price").values if isinstance(v, str)))
     info.day_first = detect_day_first(list(col("date").values))
     if info.day_first is None and any(re.match(r"^\s*\d{1,2}/\d{1,2}/", str(v)) for v in col("date").values):
         issues.append(Issue(name, None, "Dates like 03/04 could be day-first or month-first", "Read as month/day (US). Check this file's dates."))
@@ -295,7 +345,7 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
                 "product": product,
                 "quantity": float(qty),
                 "unit_price": round(float(price), 2),
-                "region": region.title() if region.islower() or region.isupper() else region,
+                "region": region,  # one spelling per region is chosen after all files are merged
                 "source": name,
                 "source_row": excel_row,
             }
@@ -313,14 +363,20 @@ def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[
     frames, sources, issues = [], [], []
     for name, src in files:
         try:
-            raw = read_any(src, name)
+            sheets = read_sheets(src, name)
         except Exception as e:  # unreadable file: report it, carry on with the rest
             issues.append(Issue(name, None, f"Could not read the file ({e.__class__.__name__}: {e})", "File skipped."))
             continue
-        df, info, iss = clean_source(raw, name, (mappings or {}).get(name))
-        frames.append(df)
-        sources.append(info)
-        issues.extend(iss)
+        for label, raw in sheets:
+            m = (mappings or {}).get(label) or (mappings or {}).get(name)
+            df, info, iss = clean_source(raw, label, m)
+            frames.append(df)
+            sources.append(info)
+            issues.extend(iss)
+    used = {s.name: s.currencies for s in sources if s.currencies}
+    if len(set().union(*used.values())) > 1:
+        seen = "; ".join(f"{n}: {' '.join(sorted(c))}" for n, c in used.items())
+        issues.append(Issue("(all files)", None, f"Prices are in different currencies ({seen})", "Added together as they are. Convert to one currency before relying on the totals."))
 
     data = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame(columns=FIELDS + ["source", "source_row"])
     if not data.empty:
@@ -331,10 +387,24 @@ def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[
             first = data[(data[key] == r[key]).all(axis=1)].iloc[0]
             issues.append(Issue(r["source"], int(r["source_row"]), f"Duplicate of order {r['order_id']} ({first['source']} row {first['source_row']})", "Dropped."))
         data = data[~dup].copy()
-        # Same region spelled differently ("north", "North ", "NORTH") collapses to one spelling.
-        canon = {}
+        # Same region spelled differently ("north", "North ", "NORTH") collapses to one spelling:
+        # the most common mixed-case one if there is one, otherwise Title Case, except short codes
+        # that are always written in capitals ("US", "EU", "APAC"), which stay as they are.
+        variants: dict[str, dict[str, int]] = {}
         for reg in data["region"]:
-            canon.setdefault(reg.casefold(), reg)
+            v = variants.setdefault(reg.casefold(), {})
+            v[reg] = v.get(reg, 0) + 1
+
+        def spelling(v: dict[str, int]) -> str:
+            mixed = [s for s in v if not s.isupper() and not s.islower()]
+            if mixed:
+                return max(mixed, key=lambda s: v[s])
+            top = max(v, key=lambda s: v[s])
+            if all(s.isupper() for s in v) and len(re.sub(r"[^A-Za-z]", "", top)) <= 4:
+                return top
+            return top.title()
+
+        canon = {k: spelling(v) for k, v in variants.items()}
         data["region"] = data["region"].map(lambda r: canon[r.casefold()])
         data["revenue"] = (data["quantity"] * data["unit_price"]).round(2)
         data["month"] = data["date"].dt.to_period("M").astype(str)

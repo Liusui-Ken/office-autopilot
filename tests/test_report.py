@@ -162,3 +162,63 @@ def test_the_workbook_looks_right_in_excel():
     assert cells and all(c.font.name == "Calibri" and c.font.scheme is None for c in cells)
     chart = zipfile.ZipFile(io.BytesIO(data)).read("xl/charts/chart1.xml").decode()
     assert chart.count('<delete val="0"') == 2
+
+
+def test_every_sheet_of_a_workbook_is_read_not_just_the_first():
+    # Why: a workbook with a sheet per month is common; reading only the first sheet silently
+    # drops two thirds of the quarter and the report still looks complete.
+    wb = Workbook()
+    for k, month in enumerate(["July", "August", "September"]):
+        ws = wb.active if k == 0 else wb.create_sheet()
+        ws.title = month
+        ws.append(["Order ID", "Date", "Product", "Qty", "Unit Price"])
+        ws.append([f"{month}-1", f"2026-{7 + k:02d}-01", "Kettle", 1, 10.0])
+    wb.create_sheet("Notes").append(["Exported from the shop system"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    res = build_report([("q3.xlsx", buf)], {"q3.xlsx": {"order_id": "Order ID", "date": "Date", "product": "Product", "quantity": "Qty", "unit_price": "Unit Price"}})
+    assert res.summary["revenue"] == 30.0
+    assert {s.name for s in res.sources} >= {"q3.xlsx › July", "q3.xlsx › August", "q3.xlsx › September"}
+
+
+def test_amount_is_not_taken_as_a_quantity():
+    # Why: in most exports "Amount" is money (the line total). Using it as a quantity multiplies
+    # it by the price and inflates revenue many times over, with nothing to show it went wrong.
+    res = build_report([("x.csv", csv("Date,Item,Price,Amount\n2026-07-01,Mug,10.00,30.00"))])
+    assert res.data.empty
+    assert any("Quantity" in i.problem and i.action.startswith("File skipped") for i in res.issues)
+
+
+def test_mixed_currencies_are_flagged():
+    # Why: adding $100 and 100 € gives "200" of nothing. The totals can't be trusted until
+    # someone converts them, so the report must say so.
+    usd = csv("Date,Product,Qty,Price\n2026-07-01,Mug,1,$100.00")
+    eur = csv('Date,Product,Qty,Price\n2026-07-01,Mug,1,"100,00 €"')
+    res = build_report([("us.csv", usd), ("eu.csv", eur)])
+    assert any("currencies" in i.problem and "$" in i.problem and "€" in i.problem for i in res.issues)
+    one = build_report([("us.csv", csv("Date,Product,Qty,Price\n2026-07-01,Mug,1,$100.00"))])
+    assert not any("currencies" in i.problem for i in one.issues)
+
+
+def test_a_csv_saved_by_excel_on_windows_keeps_its_accents():
+    # Why: Excel's "CSV" on Windows is not UTF-8; reading it as UTF-8 turns "Café" into "Caf?".
+    raw = io.BytesIO("Date,Product,Qty,Price\n2026-07-01,Café crème cup,1,12.50".encode("cp1252"))
+    res = build_report([("x.csv", raw)])
+    assert res.data["product"].iloc[0] == "Café crème cup"
+
+
+@pytest.mark.parametrize("sep, price", [(",", "10.50"), (";", "10,50")])
+def test_a_csv_with_a_title_line_is_still_read(sep, price):
+    # Why: many exports put a report name on line 1. That must not make the whole file unreadable.
+    text = f"Sales export Q3\nDate{sep}Product{sep}Qty{sep}Price\n2026-07-01{sep}Mug{sep}2{sep}{price}"
+    res = build_report([("x.csv", csv(text))])
+    assert res.summary["revenue"] == 21.0
+    assert res.sources[0].header_row == 2
+
+
+def test_region_abbreviations_keep_their_capitals():
+    # Why: "US" turned into "Us" in a client report looks careless; NORTH/north still become North.
+    f = csv("Date,Product,Qty,Price,Region\n2026-07-01,Mug,1,10,US\n2026-07-01,Mug,2,10,NORTH\n2026-07-01,Mug,3,10,north\n2026-07-01,Mug,4,10,EU")
+    res = build_report([("x.csv", f)])
+    assert set(res.data["region"]) == {"US", "EU", "North"}
