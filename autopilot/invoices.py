@@ -10,7 +10,7 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import BinaryIO
@@ -20,12 +20,13 @@ from fpdf.fonts import FontFace
 
 from .branding import Brand
 from .pdfbase import Doc, money
-from .report import detect_day_first, parse_date, parse_number, read_any
+from .report import ambiguous_number, detect_day_first, detect_decimal_comma, parse_date, parse_number, read_any
 from .safe import csv_text
 
 CENT = Decimal("0.01")
 COLUMNS = {
-    "invoice_no": {"invoice", "invoiceno", "invoicenumber", "invoice#", "number", "no"},
+    # Most specific first: a sheet with both "No." (line number) and "Invoice" uses "Invoice".
+    "invoice_no": ["invoice", "invoiceno", "invoicenumber", "invoice#", "invoiceid", "number", "no"],
     "date": {"date", "invoicedate", "issued", "issuedate"},
     "due_date": {"due", "duedate", "paymentdue"},
     "customer": {"customer", "client", "billto", "company", "customername"},
@@ -39,15 +40,38 @@ COLUMNS = {
 REQUIRED = ["invoice_no", "customer", "description", "quantity", "unit_price"]
 
 
-def _d(v: object) -> Decimal | None:
+def _d(v: object, decimal_comma: bool | None = None) -> Decimal | None:
     """Money and quantities as written in real sheets: "$1,234.50", "1.234,50 €", "12,5", "(50.00)"."""
-    x = parse_number(v)
+    x = parse_number(v, decimal_comma)
     if x is None:
         return None
     try:
         return Decimal(repr(x))
     except InvalidOperation:
         return None
+
+
+def _hours(v: object) -> Decimal | None:
+    """Time worked written as a clock: "1:30" or an Excel h:mm cell is 1.5 hours."""
+    if isinstance(v, time):
+        return (Decimal(v.hour) + Decimal(v.minute) / 60 + Decimal(v.second) / 3600).quantize(Decimal("0.0001"))
+    if isinstance(v, timedelta):
+        return (Decimal(v.total_seconds()) / 3600).quantize(Decimal("0.0001"))
+    m = re.fullmatch(r"\s*(\d{1,4}):([0-5]\d)\s*", str(v)) if isinstance(v, str) else None
+    if m:
+        return (Decimal(m.group(1)) + Decimal(m.group(2)) / 60).quantize(Decimal("0.0001"))
+    return None
+
+
+def _rate(v: object) -> Decimal | None:
+    """Tax as people write it: "8%", "8" and "0.08" are all 8 %; "1%" is 1 %, not 100 %."""
+    if isinstance(v, str) and "%" in v:
+        x = _d(v.replace("%", ""))
+        return None if x is None else x / 100
+    x = _d(v)
+    if x is None:
+        return None
+    return x / 100 if x >= 1 else x
 
 
 def _s(v: object) -> str:
@@ -116,10 +140,9 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
         norm = {h: re.sub(r"[^a-z#%]", "", h.lower()) for h in headers}
         cols: dict[str, str] = {}
         for f, syn in COLUMNS.items():
-            for h in headers:
-                if h not in cols.values() and norm[h] in syn:
-                    cols[f] = h
-                    break
+            free = [h for h in headers if h not in cols.values() and norm[h] in syn]
+            if free:
+                cols[f] = min(free, key=lambda h: list(syn).index(norm[h]))
         return cols
 
     # The header is the first of the top rows that names most columns (a title line may sit above it).
@@ -136,8 +159,12 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
     # 13/07/2026 anywhere in the sheet means all its slash dates are day-first.
     day_first = detect_day_first([get(r, f) for _, r in body.iterrows() for f in ("date", "due_date")])
 
+    dc_qty = detect_decimal_comma([get(r, "quantity") for _, r in body.iterrows()])
+    dc_price = detect_decimal_comma([get(r, "unit_price") for _, r in body.iterrows()])
+
     invoices: dict[str, Invoice] = {}
     bad: dict[str, list[Problem]] = {}
+    last_no = ""
     today = today or date.today()
     for i, r in body.iterrows():
         row = int(i) + hdr + 2
@@ -145,13 +172,24 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
             continue
         no = _s(get(r, "invoice_no"))
         if not no:
-            bad.setdefault(f"(row {row})", []).append(Problem(row, "", "No invoice number"))
+            # Often the number is written (or merged) only on an invoice's first line. Printing that
+            # invoice without these lines would bill too little, so it is held back with them.
+            if last_no:
+                bad.setdefault(last_no, []).append(Problem(row, last_no, f"Line has no invoice number (the line above is {last_no}). Fill in the number on every line, then run again"))
+            else:
+                bad.setdefault(f"(row {row})", []).append(Problem(row, "", "No invoice number"))
             continue
-        qty, price = _d(get(r, "quantity")), _d(get(r, "unit_price"))
-        rate = _d(get(r, "tax_rate"))
-        if rate is not None and rate > 1:
-            rate = rate / 100  # "8" or "8%" means 8 %
+        last_no = no
+        raw_qty, raw_price = get(r, "quantity"), get(r, "unit_price")
+        qty = _hours(raw_qty) or _d(raw_qty, dc_qty)
+        price = _d(raw_price, dc_price)
+        rate = _rate(get(r, "tax_rate"))
         issues = []
+        for label, raw, dc in (("quantity", raw_qty, dc_qty), ("price", raw_price, dc_price)):
+            if dc is None and ambiguous_number(raw):
+                issues.append(f"{label} {_s(raw)!r} could mean thousands or decimals; write it like 1299 or 1.29")
+        if rate is not None and not 0 <= rate <= Decimal("0.5"):
+            issues.append(f"tax rate {_s(get(r, 'tax_rate'))!r} is not a believable rate (0–50 %)")
         if not _s(get(r, "description")):
             issues.append("no description")
         if qty is None:

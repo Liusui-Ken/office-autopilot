@@ -177,31 +177,80 @@ def find_header(raw: pd.DataFrame, scan: int = 15) -> int:
 
 # ---------------------------------------------------------------- value parsing
 
-_NUM = re.compile(r"^\(?-?[\d.,\s]+\)?$")
+# Currency marks people type next to amounts: "$", "US$", "C$", "€", "NT$", "USD", "CHF"...
+_MONEY_MARKS = re.compile(r"(?i)\b(?:usd|eur|gbp|jpy|twd|chf|cad|aud|nzd|sgd|hkd|cny|rmb|inr|krw|mxn)\b|nt\$|[a-z]{0,2}\$|[€£¥₹₩₽¢]")
+_SPACES = re.compile(r"[\s  '’]")  # also 1'234.50 (Swiss) and 1 234,50 (French)
+_SCIENTIFIC = re.compile(r"^[-+]?\d+(\.\d+)?[eE][-+]?\d+$")
 
 
-def parse_number(v: object) -> float | None:
-    """'$1,234.50', '1.234,50 €', '(12)', ' 7 ' -> float. None when it isn't a number."""
+def _bare(v: object) -> str:
+    return _SPACES.sub("", _MONEY_MARKS.sub("", str(v)))
+
+
+def parse_number(v: object, decimal_comma: bool | None = None) -> float | None:
+    """'$1,234.50', '1.234,50 €', '(12)', ' 7 ' -> float. None when it isn't a number.
+
+    Anything else in the cell ("1:30", "2 x 3", "12 CR") makes it not a number, rather than
+    quietly dropping characters and reading 130 or 23. `decimal_comma` is the column's convention
+    from `detect_decimal_comma`; None falls back to reading each value on its own.
+    """
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return None
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return float(v)
-    s = re.sub(r"[^\d.,()\-\s]", "", str(v)).strip()
-    if not s or not _NUM.match(s) or not re.search(r"\d", s):
+    s = _bare(v).replace("−", "-")
+    if _SCIENTIFIC.match(s):
+        return float(s)
+    m = re.fullmatch(r"(\()?([-+])?([\d.,]*\d[\d.,]*)(-)?(\))?", s)
+    if not m or bool(m.group(1)) != bool(m.group(5)):
         return None
-    neg = s.startswith("(") and s.endswith(")") or s.startswith("-")
-    s = s.strip("()-").replace(" ", "")
-    if "," in s and "." in s:
+    neg = bool(m.group(1)) or m.group(2) == "-" or bool(m.group(4))
+    s = m.group(3)
+    if decimal_comma is True:
+        s = s.replace(".", "").replace(",", ".", 1) if s.count(",") <= 1 else ""
+    elif decimal_comma is False:
+        s = s.replace(",", "")
+    elif "," in s and "." in s:
         # Whichever separator comes last is the decimal point.
         s = s.replace(",", "") if s.rfind(".") > s.rfind(",") else s.replace(".", "").replace(",", ".")
     elif "," in s:
-        # "1,234" is a thousands separator; "12,5" is a decimal comma.
-        s = s.replace(",", "") if re.fullmatch(r"\d{1,3}(,\d{3})+", s) else s.replace(",", ".")
+        # "1,234" is a thousands separator; "12,5" and "0,125" are decimal commas.
+        s = s.replace(",", "") if re.fullmatch(r"[1-9]\d{0,2}(,\d{3})+", s) else s.replace(",", ".")
+    elif s.count(".") > 1:
+        # "1.234.567" can only be thousands.
+        s = s.replace(".", "") if re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", s) else ""
     try:
         x = float(s)
     except ValueError:
         return None
     return -x if neg else x
+
+
+def detect_decimal_comma(values: list[object]) -> bool | None:
+    """How a column writes decimals. "12,50" or "0,125" proves a decimal comma, "12.50" or "0.125"
+    a decimal point. A column with only "1.299" or "1,299" proves neither; a euro sign after the
+    amount ("1.299 €") is then taken as the European convention. None when nothing decides."""
+    eu = us = 0
+    euro_after = False
+    for v in values:
+        if not isinstance(v, str):
+            continue
+        euro_after |= bool(re.search(r"\d\s*(€|eur\b)", v, re.I))
+        s = _bare(v).strip("()+-")
+        if re.search(r"\d,\d{1,2}$|\d,\d{4,}$|\.\d{3},\d|^0,\d", s):
+            eu += 1
+        elif re.search(r"\d\.\d{1,2}$|\d\.\d{4,}$|,\d{3}\.\d|^0\.\d", s):
+            us += 1
+    if eu and not us:
+        return True
+    if us and not eu:
+        return False
+    return True if not eu and euro_after else None
+
+
+def ambiguous_number(v: object) -> bool:
+    """"1.299" or "1,299" with nothing else to go on: one thousand two hundred, or one point three?"""
+    return isinstance(v, str) and bool(re.fullmatch(r"[1-9]\d{0,2}[.,]\d{3}", _bare(v).strip("()+-")))
 
 
 _DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%b %d, %Y", "%d-%b-%Y", "%B %d, %Y", "%d %B %Y"]
@@ -304,6 +353,9 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
     filled = {_text(v).casefold(): _text(v) for v in col("region").values if _text(v)}
     region_default = default_region or (next(iter(filled.values())) if len(filled) == 1 else region_from_name(name))
 
+    # Each column keeps one convention: "1.299" next to "999,00" is one thousand two hundred.
+    dc_qty = detect_decimal_comma(list(col("quantity").values))
+    dc_price = detect_decimal_comma(list(col("unit_price").values))
     out = []
     no_region: list[int] = []
     for i in range(len(body)):
@@ -317,8 +369,8 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
             issues.append(Issue(name, excel_row, "Totals row", "Dropped (the report calculates its own totals)."))
             continue
         d = parse_date(cells["date"], info.day_first)
-        qty = parse_number(cells["quantity"])
-        price = parse_number(cells["unit_price"])
+        qty = parse_number(cells["quantity"], dc_qty)
+        price = parse_number(cells["unit_price"], dc_price)
         product = _text(cells["product"])
         problems = []
         if d is None:
@@ -329,6 +381,9 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
             problems.append(f"price {_text(cells['unit_price'])!r} is not a number" if _text(cells["unit_price"]) else "no price")
         if not product:
             problems.append("no product")
+        for f, dc in (("quantity", dc_qty), ("unit_price", dc_price)):
+            if dc is None and ambiguous_number(cells[f]):
+                problems.append(f"{LABELS[f].lower()} {_text(cells[f])!r} could be read two ways (thousands or decimals)")
         if problems:
             issues.append(Issue(name, excel_row, "; ".join(problems).capitalize(), "Row dropped."))
             continue
@@ -344,7 +399,7 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
                 "customer": _text(cells["customer"]) or "(unknown)",
                 "product": product,
                 "quantity": float(qty),
-                "unit_price": round(float(price), 2),
+                "unit_price": float(price),
                 "region": region,  # one spelling per region is chosen after all files are merged
                 "source": name,
                 "source_row": excel_row,

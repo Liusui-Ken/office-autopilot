@@ -222,3 +222,23 @@ def test_region_abbreviations_keep_their_capitals():
     f = csv("Date,Product,Qty,Price,Region\n2026-07-01,Mug,1,10,US\n2026-07-01,Mug,2,10,NORTH\n2026-07-01,Mug,3,10,north\n2026-07-01,Mug,4,10,EU")
     res = build_report([("x.csv", f)])
     assert set(res.data["region"]) == {"US", "EU", "North"}
+
+
+# ---- found by an independent review (2026-12-01)
+
+
+@pytest.mark.parametrize("raw", ["1:30", "2 x 3", "12.00 CR"])
+def test_text_that_is_not_just_a_number_is_not_read_as_one(raw):
+    # Why: dropping the other characters read "1:30" as 130 and "2 x 3" as 23, with no warning.
+    assert parse_number(raw) is None
+
+
+def test_scientific_notation_and_leading_zero_decimals():
+    assert parse_number("1.5E+05") == 150000.0  # was 1.505
+    assert parse_number("0,125") == 0.125  # was 125: a group of thousands never starts with 0
+
+
+def test_cheap_items_sold_in_bulk_are_not_rounded_away():
+    # Why: rounding 0.125 to 0.12 before multiplying lost $72.50 on these two lines.
+    res = build_report([("s.csv", csv("Order,Date,Product,Qty,Price,Region\nB1,2026-07-01,Bolt,10000,0.125,North\nB2,2026-07-02,kWh,5000,0.2345,North"))])
+    assert res.summary["revenue"] == pytest.approx(2422.50)

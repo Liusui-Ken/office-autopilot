@@ -176,3 +176,68 @@ def test_certificate_dates_are_read_day_first_and_unreadable_ones_are_not_replac
     people, problems = certificates.load_people(f, "people.csv", default_date=date(2026, 12, 1))
     assert [(p.name, p.on) for p in people] == [("Ana Silva", date(2026, 11, 21))]
     assert any("Bo Lee" in p and "date" in p for p in problems)
+
+
+# ---- found by an independent review (2026-12-01); each one printed a wrong invoice with no warning
+
+
+def csv_items(text: str) -> io.BytesIO:
+    buf = io.BytesIO(text.strip().encode())
+    buf.name = "items.csv"
+    return buf
+
+
+def test_hours_written_as_a_clock_are_hours_not_a_number():
+    # Why: "1:30" was read as 130 hours, billing $10,400 instead of $120.
+    f = csv_items("Invoice,Customer,Description,Hours,Rate\nINV-701,Acme,Consulting,1:30,80")
+    (inv,), problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert inv.subtotal == Decimal("120.00") and not problems
+    wb = Workbook()
+    wb.active.append(["Invoice", "Customer", "Description", "Hours", "Rate"])
+    from datetime import time
+
+    wb.active.append(["INV-702", "Acme", "Support", time(0, 45), 80])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    (inv,), _ = invoices.load_invoices(buf, BRAND, "items.xlsx")
+    assert inv.subtotal == Decimal("60.00")  # 0.75 h, not 45 h
+
+
+def test_european_prices_keep_their_size():
+    # Why: "1.299 €" was billed as 1.30 and "0,125 €" as 125, a thousand times off either way.
+    f = csv_items("Invoice;Customer;Description;Qty;Unit price\nINV-400;Acme;Laptop;1;1.299 €\nINV-401;Beta;Screws;1000;0,125 €")
+    invs, problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert {i.number: i.subtotal for i in invs} == {"INV-400": Decimal("1299.00"), "INV-401": Decimal("125.00")}
+    assert not problems
+
+
+def test_a_price_that_reads_two_ways_holds_the_invoice():
+    # "1,299" alone could be 1299 or 1.299; guessing either way risks a wrong bill.
+    f = csv_items('Invoice,Customer,Description,Qty,Unit price\nINV-1,Acme,A,1,"1,299"')
+    invs, problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert invs == []
+    assert "thousands or decimals" in problems[0].message
+
+
+def test_a_line_number_column_is_not_taken_as_the_invoice_number():
+    # Why: with a "No." column every line became its own invoice, numbered 1, 2, 3.
+    f = csv_items("No.,Invoice,Customer,Description,Qty,Unit price\n1,INV-100,Acme,Design,10,50\n2,INV-100,Acme,Hosting,1,20\n3,INV-101,Beta,Design,5,50")
+    invs, _ = invoices.load_invoices(f, BRAND, "items.csv")
+    assert {i.number: i.subtotal for i in invs} == {"INV-100": Decimal("520.00"), "INV-101": Decimal("250.00")}
+
+
+def test_lines_without_a_number_hold_back_the_invoice_above_them():
+    # Why: with the number only on the first line, INV-200 was printed with one line of three.
+    f = csv_items("Invoice,Customer,Description,Qty,Unit price\nINV-200,Acme,Design,10,50\n,,Hosting,12,20\n,,Domain,1,15")
+    invs, problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert invs == []
+    assert all(p.invoice == "INV-200" for p in problems)
+
+
+def test_tax_written_with_a_percent_sign_is_that_percent_and_absurd_rates_are_refused():
+    # Why: "1%" was charged as 100 % tax and "0.5%" as 50 %; "150" went through as 150 %.
+    f = csv_items("Invoice,Customer,Description,Qty,Unit price,Tax\nINV-300,Acme,A,1,100,1%\nINV-301,Beta,B,1,100,0.5%\nINV-302,Gamma,C,1,1000,150")
+    invs, problems = invoices.load_invoices(f, BRAND, "items.csv")
+    assert {i.number: i.tax for i in invs} == {"INV-300": Decimal("1.00"), "INV-301": Decimal("0.50")}
+    assert [p.invoice for p in problems] == ["INV-302"]
