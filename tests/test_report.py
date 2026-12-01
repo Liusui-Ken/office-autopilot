@@ -360,3 +360,20 @@ def test_currency_marks_are_told_apart(a, b, different):
     fa = csv(f'order,date,product,qty,price\nA1,2026-07-01,Kettle,1,"{a}"')
     fb = csv(f'order,date,product,qty,price\nB1,2026-07-01,Kettle,1,"{b}"')
     assert mixed(build_report([("a.csv", fa), ("b.csv", fb)])) == different
+
+
+def test_a_csv_saved_by_excel_in_taiwan_keeps_its_chinese():
+    # Why: Excel on a Traditional Chinese Windows saves CSV as Big5; read as Western text,
+    # "手沖咖啡豆" turns into "¤â¨R©@°Ø¨§" and every product becomes a separate garbage line.
+    raw = "Date,Product,Qty,Price\n2026-07-01,手沖咖啡豆,2,350\n2026-07-02,濾杯,1,480\n2026-07-03,手沖咖啡豆,1,350".encode("cp950")
+    res = build_report([("台北店.csv", io.BytesIO(raw))])
+    assert sorted(set(res.data["product"])) == sorted({"手沖咖啡豆", "濾杯"})
+    assert res.summary["revenue"] == 2 * 350 + 480 + 350
+
+
+def test_western_accents_are_not_mistaken_for_chinese():
+    # Why: the Big5 guess must not swallow "Crème brûlée" (its bytes can look like Chinese pairs).
+    names = ["Crème brûlée", "Müller Kaffee", "Gâteau basque", "Ñandú", "Façade décor", "Smörgåsbord", "Øl"]
+    text = "Date,Product,Qty,Price\n" + "\n".join(f"2026-07-0{i + 1},{n},1,5" for i, n in enumerate(names))
+    res = build_report([("eu.csv", io.BytesIO(text.encode("cp1252")))])
+    assert list(res.data.sort_values("date")["product"]) == names

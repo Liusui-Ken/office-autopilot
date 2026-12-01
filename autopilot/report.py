@@ -107,15 +107,35 @@ def _is_excel(name: str) -> bool:
     return name.lower().endswith((".xlsx", ".xlsm", ".xls"))
 
 
+def _looks_big5(raw: bytes) -> bool:
+    """Excel on Traditional Chinese Windows saves CSV as Big5. Western accents ("Crème") can also
+    decode as Big5 pairs, but there the byte after an accented letter is a plain letter; in real
+    Chinese text most characters' second byte is high (0xA1-0xFE) too."""
+    try:
+        text = raw.decode("cp950")
+    except UnicodeDecodeError:
+        return False
+    if any("" <= ch <= "" for ch in text):  # user-defined area: not real text
+        return False
+    pairs = re.findall(rb"[\x81-\xfe][\x40-\x7e\xa1-\xfe]", raw)
+    return bool(pairs) and sum(p[1] >= 0xA1 for p in pairs) >= len(pairs) / 3
+
+
+def _decode(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")  # Excel's "Unicode text"
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    if _looks_big5(raw):
+        return raw.decode("cp950")
+    return raw.decode("cp1252", errors="replace")  # Excel's "CSV" on Western Windows
+
+
 def _read_csv(src: str | Path | BinaryIO) -> pd.DataFrame:
     raw = src.read() if hasattr(src, "read") else Path(src).read_bytes()
-    if isinstance(raw, bytes):
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", errors="replace")  # Excel's "CSV" on Windows
-    else:
-        text = raw
+    text = _decode(raw) if isinstance(raw, bytes) else raw
     # Decide the separator from the first lines that use one, so a title line ("Sales Q3") on
     # line 1 doesn't decide it. Decimal commas ("10,50") appear only in data rows, so lines
     # (not characters) are counted.
