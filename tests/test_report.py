@@ -311,3 +311,52 @@ def test_overlapping_exports_drop_only_the_overlap_and_flag_an_order_that_change
     changed = [i for i in res.issues if "A4" in i.problem and "different" in i.problem]
     assert len(changed) == 1 and changed[0].source == "jul_b.csv"
     assert res.summary["revenue"] == 10 + 10 + 3 + 5 + 15 + 10
+
+
+# ---- Currencies the report must notice before adding prices together (independent review, 2026-12-01)
+
+
+def mixed(res) -> bool:
+    return any("currencies" in i.problem for i in res.issues)
+
+
+def test_a_currency_column_with_plain_number_prices_is_noticed():
+    # Why: marketplace exports keep "USD" / "EUR" in their own column; 100 yen plus 100 dollars is not 200.
+    f = csv("order,date,product,qty,price,currency\nA1,2026-07-01,Kettle,1,10,USD\nA2,2026-07-01,Kettle,1,10,EUR\nA3,2026-07-01,Kettle,1,1500,JPY")
+    assert mixed(build_report([("shop.csv", f)]))
+    one = csv("order,date,product,qty,price,currency\nA1,2026-07-01,Kettle,1,10,USD\nA2,2026-07-01,Kettle,1,10,usd")
+    assert not mixed(build_report([("shop.csv", one)]))
+
+
+def excel_with_format(fmt: str) -> io.BytesIO:
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["order", "date", "product", "qty", "price"])
+    ws.append(["E1", "2026-07-01", "Kettle", 1, 12.5])
+    ws["E2"].number_format = fmt
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def test_a_euro_number_format_in_excel_is_noticed():
+    # Why: in Excel the € is often only the cell's display format; the stored value is a plain 12.5.
+    us = csv("order,date,product,qty,price\nU1,2026-07-01,Kettle,1,$10.00")
+    for fmt in ['#,##0.00 "€"', "[$€-407] #,##0.00", '#,##0.00\ "CHF"']:
+        res = build_report([("eu.xlsx", excel_with_format(fmt)), ("us.csv", us)])
+        assert mixed(res), fmt
+        us.seek(0)
+    # A dollar format next to dollar prices is one currency; a date locale code "[$-409]" is no currency.
+    for fmt in ['"$"#,##0.00', "[$$-409]#,##0.00", "[$-409]0.00"]:
+        res = build_report([("eu.xlsx", excel_with_format(fmt)), ("us.csv", us)])
+        assert not mixed(res), fmt
+        us.seek(0)
+
+
+@pytest.mark.parametrize("a, b, different", [("CHF 12.50", "$10.00", True), ("C$12.00", "$10.00", True), ("US$12.00", "$10.00", False), ("12.00 EUR", "€10.00", False)])
+def test_currency_marks_are_told_apart(a, b, different):
+    # Why: Canadian and US dollars both write "$"; Swiss francs write letters. They are not the same money.
+    fa = csv(f'order,date,product,qty,price\nA1,2026-07-01,Kettle,1,"{a}"')
+    fb = csv(f'order,date,product,qty,price\nB1,2026-07-01,Kettle,1,"{b}"')
+    assert mixed(build_report([("a.csv", fa), ("b.csv", fb)])) == different

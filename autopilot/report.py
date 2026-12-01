@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 import pandas as pd
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -135,11 +135,42 @@ def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFram
     return _read_csv(src)
 
 
+def _read_xlsx(src: str | Path | BinaryIO) -> dict[str, pd.DataFrame]:
+    """Every sheet, cell by cell from row 1, so row numbers match Excel. A money format on a number
+    cell ("#,##0.00 €") is the only place its currency shows; those are kept in
+    `table.attrs["currencies"]` as {column index: symbols}."""
+    wb = load_workbook(src, read_only=True, data_only=True)
+    out = {}
+    for ws in wb.worksheets:
+        ws.reset_dimensions()  # some programs write a wrong size into the file
+        rows, marks = [], {}
+        for r in ws.iter_rows(min_row=1, min_col=1):
+            vals = []
+            for j, c in enumerate(r):
+                if isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                    found = currencies_in_format(c.number_format)
+                    if found:
+                        marks.setdefault(j, set()).update(found)
+                vals.append(c.value)
+            rows.append(vals)
+        while rows and all(v is None or v == "" for v in rows[-1]):
+            rows.pop()
+        width = max((len(r) for r in rows), default=0)
+        table = pd.DataFrame([r + [None] * (width - len(r)) for r in rows], dtype=object)
+        table.attrs["currencies"] = marks
+        out[ws.title] = table
+    wb.close()
+    return out
+
+
 def read_sheets(src: str | Path | BinaryIO, name: str) -> list[tuple[str, pd.DataFrame]]:
     """Every sheet with data, as (display name, table). A workbook with one sheet keeps the file name."""
     if not _is_excel(name):
         return [(name, _read_csv(src))]
-    sheets = pd.read_excel(src, header=None, dtype=object, sheet_name=None)
+    if name.lower().endswith(".xls"):
+        sheets = pd.read_excel(src, header=None, dtype=object, sheet_name=None)
+    else:
+        sheets = _read_xlsx(src)
     filled = [(s, df) for s, df in sheets.items() if not df.dropna(how="all").empty]
     if len(filled) <= 1:
         return [(name, filled[0][1] if filled else next(iter(sheets.values())))]
@@ -178,7 +209,7 @@ def find_header(raw: pd.DataFrame, scan: int = 15) -> int:
 # ---------------------------------------------------------------- value parsing
 
 # Currency marks people type next to amounts: "$", "US$", "C$", "€", "NT$", "USD", "CHF"...
-_MONEY_MARKS = re.compile(r"(?i)\b(?:usd|eur|gbp|jpy|twd|chf|cad|aud|nzd|sgd|hkd|cny|rmb|inr|krw|mxn)\b|nt\$|[a-z]{0,2}\$|[€£¥₹₩₽¢]")
+_MONEY_MARKS = re.compile(r"(?i)\b(?:usd|eur|gbp|jpy|twd|chf|cad|aud|nzd|sgd|hkd|cny|rmb|inr|krw|mxn|rub)\b|nt\$|[a-z]{0,2}\$|[€£¥₹₩₽¢]")
 _SPACES = re.compile(r"[\s  '’]")  # also 1'234.50 (Swiss) and 1 234,50 (French)
 _SCIENTIFIC = re.compile(r"^[-+]?\d+(\.\d+)?[eE][-+]?\d+$")
 
@@ -301,13 +332,29 @@ def parse_date(v: object, day_first: bool | None) -> date | None:
     return None
 
 
-_CURRENCY = {"$": "$", "usd": "$", "€": "€", "eur": "€", "£": "£", "gbp": "£", "¥": "¥", "jpy": "¥", "nt$": "NT$", "twd": "NT$"}
-_CURRENCY_RE = re.compile(r"nt\$|\$|€|£|¥|\b(?:usd|eur|gbp|jpy|twd)\b", re.I)
+# One name per currency, whichever way it is written. "C$" and "$" are different money.
+_CODES = {"usd": "$", "eur": "€", "gbp": "£", "jpy": "¥", "cny": "CN¥", "rmb": "CN¥", "twd": "NT$", "chf": "CHF", "cad": "C$", "aud": "A$", "nzd": "NZ$", "sgd": "S$", "hkd": "HK$", "inr": "₹", "krw": "₩", "mxn": "MX$", "rub": "₽"}
+_DOLLARS = {"": "$", "us": "$", "c": "C$", "ca": "C$", "a": "A$", "au": "A$", "nt": "NT$", "hk": "HK$", "s": "S$", "sg": "S$", "nz": "NZ$", "mx": "MX$", "r": "R$"}
+_CURRENCY_RE = re.compile(r"\b([a-z]{1,2})\$|(\$)|([€£¥₹₩₽])|\b(" + "|".join(_CODES) + r")\b", re.I)
 
 
 def currencies_in(v: object) -> set[str]:
-    """'$1,129.00' -> {'$'}, '1.234,50 €' -> {'€'}, 'Price (EUR)' -> {'€'}."""
-    return {_CURRENCY[m.lower()] for m in _CURRENCY_RE.findall(str(v))}
+    """'$1,129.00' -> {'$'}, '1.234,50 €' -> {'€'}, 'Price (EUR)' -> {'€'}, 'C$12' -> {'C$'}, 'CHF 9' -> {'CHF'}."""
+    found = set()
+    for prefix, dollar, symbol, code in _CURRENCY_RE.findall(str(v)):
+        if prefix or dollar:
+            found.add(_DOLLARS.get(prefix.lower(), f"{prefix.upper()}$"))
+        else:
+            found.add(symbol or _CODES[code.lower()])
+    return found
+
+
+def currencies_in_format(fmt: str | None) -> set[str]:
+    """An Excel number format's currency: '#,##0.00 "€"', '[$€-407] #,##0.00' -> {'€'}.
+    '[$-409]' is only a language code (used on dates), not a dollar."""
+    f = re.sub(r"\[\$([^\]-]*)[^\]]*\]", lambda m: f" {m.group(1)} ", fmt or "")
+    f = re.sub(r"\[[^\]]*\]", " ", f)  # colours and conditions: [Red], [>=100]
+    return currencies_in(f.replace('"', " ").replace("\\", " "))
 
 
 def region_from_name(name: str) -> str:
@@ -345,6 +392,11 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
 
     col = lambda f: body[mapping[f]] if f in mapping else pd.Series([None] * len(body))  # noqa: E731
     info.currencies = currencies_in(mapping["unit_price"]).union(*(currencies_in(v) for v in col("unit_price").values if isinstance(v, str)))
+    # Also a money format on the price cells in Excel, and a separate "Currency" column (USD, EUR...).
+    info.currencies |= raw.attrs.get("currencies", {}).get(headers.index(mapping["unit_price"]), set())
+    for h in headers:
+        if _norm(h) in {"currency", "curr", "ccy", "currencycode"}:
+            info.currencies = info.currencies.union(*(currencies_in(v) for v in body[h].values if _text(v)))
     info.day_first = detect_day_first(list(col("date").values))
     if info.day_first is None and any(re.match(r"^\s*\d{1,2}/\d{1,2}/", str(v)) for v in col("date").values):
         issues.append(Issue(name, None, "Dates like 03/04 could be day-first or month-first", "Read as month/day (US). Check this file's dates."))
