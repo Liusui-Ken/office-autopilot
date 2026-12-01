@@ -87,7 +87,7 @@ class ReportResult:
         d = self.data
         if d.empty:
             return {"revenue": 0.0, "orders": 0, "units": 0, "avg_order": 0.0, "first": None, "last": None, "top_region": None}
-        orders = d["order_id"].nunique()
+        orders = d[["source", "order_id"]].drop_duplicates().shape[0]  # each file numbers its own orders
         by_region = d.groupby("region")["revenue"].sum().sort_values(ascending=False)
         return {
             "revenue": float(d["revenue"].sum()),
@@ -395,6 +395,7 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
         out.append(
             {
                 "order_id": _text(cells["order_id"]) or f"{Path(name).stem}-{excel_row}",
+                "auto_id": not _text(cells["order_id"]),
                 "date": pd.Timestamp(d),
                 "customer": _text(cells["customer"]) or "(unknown)",
                 "product": product,
@@ -409,21 +410,85 @@ def clean_source(raw: pd.DataFrame, name: str, mapping: dict[str, str] | None = 
         shown = ", ".join(map(str, no_region[:12])) + ("…" if len(no_region) > 12 else "")
         issues.append(Issue(name, None, f"No region on {len(no_region)} rows ({shown})", f"Filled with {region_default!r}" + (" (the only region in this file)." if len(filled) == 1 else " from the file name.")))
     info.rows_read = int(sum(1 for i in range(len(body)) if any(_text(v) for v in body.iloc[i].values)))
-    df = pd.DataFrame(out, columns=FIELDS + ["source", "source_row"])
+    df = pd.DataFrame(out, columns=FIELDS + ["auto_id", "source", "source_row"])
     return df, info, issues
+
+
+def drop_duplicates(data: pd.DataFrame) -> tuple[pd.DataFrame, list[Issue]]:
+    """Drop orders that were exported twice, and nothing else.
+
+    - In one file, the same order number means the same order. Its lines that sit together are one
+      block; two lattes are two identical lines and both count. A line in a later block that repeats
+      a line of an earlier block of the same order was exported twice.
+    - Between two files, shared order numbers mean an overlapping export only if most of them hold
+      the same sale (date, customer, product, quantity, price). Otherwise each file numbers its own
+      orders (two shops' tills both starting at 1001) and everything is kept.
+    Rows with no order number get one made from the file name and row, so they only match when the
+    same file is added twice.
+    """
+    issues: list[Issue] = []
+    lines = lambda g: tuple(sorted(zip(g["date"], g["customer"], g["product"], g["quantity"], g["unit_price"])))  # noqa: E731
+    drop: list[int] = []
+
+    block = ((data["source"] != data["source"].shift()) | (data["order_id"] != data["order_id"].shift())).cumsum()
+    earlier: dict[tuple, dict[tuple, list[int]]] = {}  # (file, order) -> line -> rows not yet matched
+    for _, g in data.groupby(block, sort=False):
+        seen = earlier.setdefault((g["source"].iat[0], g["order_id"].iat[0]), {})
+        mine: dict[tuple, list[int]] = {}
+        for i, line in zip(g.index, zip(g["date"], g["customer"], g["product"], g["quantity"], g["unit_price"])):
+            if seen.get(line):
+                first = seen[line].pop(0)
+                issues.append(Issue(data.at[i, "source"], int(data.at[i, "source_row"]), f"Duplicate of order {data.at[i, 'order_id']} (same file, row {first})", "Dropped."))
+                drop.append(i)
+            else:
+                mine.setdefault(line, []).append(int(data.at[i, "source_row"]))
+        for line, rows in mine.items():
+            seen.setdefault(line, []).extend(rows)
+
+    kept = data.drop(index=drop)
+    orders: dict[str, dict[str, pd.DataFrame]] = {}
+    for (src, oid), g in kept.groupby(["source", "order_id"], sort=False):
+        orders.setdefault(src, {})[oid] = g
+    names = list(orders)
+    gone: set[tuple[str, str]] = set()
+    for j, t in enumerate(names):
+        for s in names[:j]:
+            shared = [o for o in orders[t] if o in orders[s] and (t, o) not in gone]
+            if not shared:
+                continue
+            same = [o for o in shared if lines(orders[t][o]) == lines(orders[s][o])]
+            differ = [o for o in shared if o not in same]
+            shown = lambda ids: ", ".join(ids[:5]) + ("…" if len(ids) > 5 else "")  # noqa: E731
+            if len(same) > len(differ):  # an overlapping export: drop the repeats
+                for o in same:
+                    gone.add((t, o))
+                    g = orders[t][o]
+                    first = int(orders[s][o]["source_row"].iat[0])
+                    for i in g.index:
+                        issues.append(Issue(t, int(g.at[i, "source_row"]), f"Duplicate of order {o} ({s} row {first})", "Dropped."))
+                    drop.extend(g.index)
+                if differ:
+                    issues.append(Issue(t, None, f"Orders {shown(differ)} are also in {s} but with different lines", "Kept both versions. Check which one is right and delete the other."))
+            elif not data.loc[orders[t][shared[0]].index[0], "auto_id"]:
+                issues.append(Issue(t, None, f"Order numbers {shown(shared)} are also used in {s} for different sales", "Counted as separate orders (each file seems to number its own)."))
+    return data.drop(index=drop).copy(), issues
 
 
 def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[str, dict[str, str]] | None = None) -> ReportResult:
     """Clean and merge files given as (display name, path or file object)."""
     frames, sources, issues = [], [], []
-    for name, src in files:
+    seen_names: dict[str, int] = {}
+    for original, src in files:
+        # Two files with the same name (from different folders) stay apart: "sales.csv (2)".
+        n = seen_names[original] = seen_names.get(original, 0) + 1
+        name = original if n == 1 else f"{original} ({n})"
         try:
             sheets = read_sheets(src, name)
         except Exception as e:  # unreadable file: report it, carry on with the rest
             issues.append(Issue(name, None, f"Could not read the file ({e.__class__.__name__}: {e})", "File skipped."))
             continue
         for label, raw in sheets:
-            m = (mappings or {}).get(label) or (mappings or {}).get(name)
+            m = (mappings or {}).get(label) or (mappings or {}).get(name) or (mappings or {}).get(original)
             df, info, iss = clean_source(raw, label, m)
             frames.append(df)
             sources.append(info)
@@ -435,13 +500,8 @@ def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[
 
     data = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) else pd.DataFrame(columns=FIELDS + ["source", "source_row"])
     if not data.empty:
-        # The same order line exported twice (often across two files): keep the first one.
-        key = ["order_id", "product", "quantity", "unit_price"]
-        dup = data.duplicated(subset=key, keep="first")
-        for _, r in data[dup].iterrows():
-            first = data[(data[key] == r[key]).all(axis=1)].iloc[0]
-            issues.append(Issue(r["source"], int(r["source_row"]), f"Duplicate of order {r['order_id']} ({first['source']} row {first['source_row']})", "Dropped."))
-        data = data[~dup].copy()
+        data, dup_issues = drop_duplicates(data)
+        issues.extend(dup_issues)
         # Same region spelled differently ("north", "North ", "NORTH") collapses to one spelling:
         # the most common mixed-case one if there is one, otherwise Title Case, except short codes
         # that are always written in capitals ("US", "EU", "APAC"), which stay as they are.

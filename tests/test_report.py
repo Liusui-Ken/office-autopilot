@@ -242,3 +242,72 @@ def test_cheap_items_sold_in_bulk_are_not_rounded_away():
     # Why: rounding 0.125 to 0.12 before multiplying lost $72.50 on these two lines.
     res = build_report([("s.csv", csv("Order,Date,Product,Qty,Price,Region\nB1,2026-07-01,Bolt,10000,0.125,North\nB2,2026-07-02,kWh,5000,0.2345,North"))])
     assert res.summary["revenue"] == pytest.approx(2422.50)
+
+
+# ---- Duplicates: only drop what really is the same sale exported twice (independent review, 2026-12-01)
+
+
+def test_a_workbook_with_one_sheet_per_month_and_no_order_numbers_keeps_every_month():
+    # Why: the same product, quantity and price sold in July and in August are two sales. Rows with no
+    # order number used to get the same made-up number on every sheet and August vanished as a "duplicate".
+    wb = Workbook()
+    wb.active.title = "Jul"
+    for r in [["date", "product", "qty", "price"], ["2026-07-01", "Kettle", 1, 10], ["2026-07-02", "Mug", 2, 5]]:
+        wb.active.append(r)
+    aug = wb.create_sheet("Aug")
+    for r in [["date", "product", "qty", "price"], ["2026-08-01", "Kettle", 1, 10], ["2026-08-02", "Mug", 2, 5]]:
+        aug.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    res = build_report([("sales.xlsx", buf)])
+    assert res.summary["revenue"] == 40.0 and res.summary["orders"] == 4
+    assert not any("uplicate" in i.problem or "also used" in i.problem for i in res.issues)
+
+
+def test_two_files_with_the_same_name_from_different_folders_are_both_counted():
+    a = csv("date,product,qty,price\n2026-07-01,Kettle,1,10")
+    b = csv("date,product,qty,price\n2026-08-01,Kettle,1,10")
+    res = build_report([("sales.csv", a), ("sales.csv", b)])
+    assert res.summary["revenue"] == 20.0
+    assert len({s.name for s in res.sources}) == 2  # each file can still be found in the Sources sheet
+
+
+def test_the_same_file_added_twice_is_counted_once():
+    # Why: uploading the same export twice is a common slip; it must not double the revenue.
+    text = "date,product,qty,price\n2026-07-01,Kettle,1,10\n2026-07-02,Mug,2,5"
+    res = build_report([("sales.csv", csv(text)), ("sales.csv", csv(text))])
+    assert res.summary["revenue"] == 20.0
+    assert sum(i.problem.startswith("Duplicate") for i in res.issues) == 2
+
+
+def test_branches_whose_tills_both_start_at_1001_are_separate_sales():
+    # Why: each shop's POS numbers its own orders. Order 1001 in North and order 1001 in South are
+    # different customers, even when one of them happens to be the same coffee on the same day.
+    north = csv("order,date,product,qty,price\n1001,2026-07-01,Latte,1,4.5\n1002,2026-07-01,Muffin,2,3\n1003,2026-07-02,Tea,1,3")
+    south = csv("order,date,product,qty,price\n1001,2026-07-01,Latte,1,4.5\n1002,2026-07-03,Bagel,1,4\n1003,2026-07-03,Tea,2,3")
+    res = build_report([("north.csv", north), ("south.csv", south)])
+    assert res.summary["revenue"] == 4.5 + 6 + 3 + 4.5 + 4 + 6
+    assert res.summary["orders"] == 6
+    assert not any(i.problem.startswith("Duplicate") for i in res.issues)
+    note = [i for i in res.issues if "also used" in i.problem]
+    assert len(note) == 1 and note[0].source == "south.csv" and "north.csv" in note[0].problem
+
+
+def test_a_pos_export_with_one_line_per_item_keeps_every_item():
+    # Why: two lattes in one order come out as two identical lines; both were paid for.
+    f = csv("order,date,product,qty,price\n1001,2026-07-01,Latte,1,4.5\n1001,2026-07-01,Latte,1,4.5\n1001,2026-07-01,Muffin,1,3\n1002,2026-07-01,Latte,1,4.5")
+    res = build_report([("till.csv", f)])
+    assert res.summary["revenue"] == 16.5 and res.summary["orders"] == 2
+
+
+def test_overlapping_exports_drop_only_the_overlap_and_flag_an_order_that_changed():
+    # Why: "1-15 July" and "10-31 July" from the same shop share a few days. Those orders are dropped once;
+    # an order that differs between the two exports (edited in between) is kept and pointed out.
+    first = csv("order,date,product,qty,price\nA1,2026-07-01,Kettle,1,10\nA2,2026-07-12,Mug,2,5\nA3,2026-07-13,Tea,1,3\nA4,2026-07-14,Mug,1,5")
+    second = csv("order,date,product,qty,price\nA2,2026-07-12,Mug,2,5\nA3,2026-07-13,Tea,1,3\nA4,2026-07-14,Mug,3,5\nA5,2026-07-20,Kettle,1,10")
+    res = build_report([("jul_a.csv", first), ("jul_b.csv", second)])
+    assert sum(i.problem.startswith("Duplicate") for i in res.issues) == 2
+    changed = [i for i in res.issues if "A4" in i.problem and "different" in i.problem]
+    assert len(changed) == 1 and changed[0].source == "jul_b.csv"
+    assert res.summary["revenue"] == 10 + 10 + 3 + 5 + 15 + 10
