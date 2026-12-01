@@ -109,7 +109,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 pytest
 ```
 
-52 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
+97 tests, each stating *why* the behaviour matters: text money formats, day-first detection, totals rows, duplicates across files, row numbers in the issue list, an end-to-end check that the sample report's revenue matches an independent calculation from the raw files to the cent, invoice rounding and tax, held-back invoices, page breaks, certificate verification codes, names that look like Excel formulas kept as plain text in every spreadsheet and CSV, the CLI exit codes, and the three app pages (via Streamlit's `AppTest`).
 
 ## Tech
 
