@@ -99,6 +99,28 @@ def test_verification_code_changes_if_a_certificate_is_edited():
     assert certificates.verification_code(c, "secret") != code
 
 
+def test_a_verification_code_cannot_be_made_without_the_private_key():
+    # Why: if the code only depends on what is printed on the certificate, anyone can edit a certificate
+    # and compute a matching code, so the check proves nothing. Without a key we print no code at all.
+    (c, _), _ = certificates.load_people(people())
+    assert certificates.verification_code(c, "key-one") != certificates.verification_code(c, "key-two")
+    try:
+        certificates.verification_code(c, "")
+        raise AssertionError("a code was made without a key")
+    except ValueError:
+        pass
+    assert "Verification" not in certificates.certificate_list([c], "").columns
+    assert "Verification" in certificates.certificate_list([c], "key-one").columns
+
+
+def test_csv_lists_open_in_excel_with_accents_intact():
+    # Why: Excel reads a CSV without a byte-order mark as the local code page, so "Zoë" or "Łukasz"
+    # in the certificate list or invoice register turns into gibberish for the person who opens it.
+    (c, _), _ = certificates.load_people(people())
+    z = zipfile.ZipFile(io.BytesIO(certificates.batch_zip([c], BRAND, "key")))
+    assert z.read("certificate_list.csv").startswith(b"\xef\xbb\xbf")
+
+
 def test_names_outside_latin1_do_not_break_the_batch():
     # Why: one "Ł" must not stop 200 certificates from printing.
     doc = Doc(BRAND)

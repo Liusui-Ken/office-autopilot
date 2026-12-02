@@ -61,7 +61,7 @@ One row per line item; rows with the same invoice number become one invoice.
 ## 3. Batch certificates
 
 - Landscape certificate with border, company name, recipient, course, date and hours, signature line.
-- Sequential numbers (`CERT-2026-0001`) and a **verification code** derived from the details, so an edited certificate can be spotted.
+- Sequential numbers (`CERT-2026-0001`) and a **verification code** made from the details with your private key (`--secret`, `AUTOPILOT_CERT_SECRET`, or `certificate_secret` in Streamlit secrets), so an edited or made-up certificate can be spotted. Without a key no code is printed, since a code anyone can compute proves nothing; the online demo uses a random key per visit.
 - Long names shrink to fit. Duplicates and blank names are skipped and listed.
 - Accented names work out of the box (Ł prints as L). A name the font can't show (Chinese, Cyrillic, Greek…) is held back and listed, never printed as "???"; set a TTF font that has those letters in `brand.toml` to print them. Right-to-left scripts (Arabic, Hebrew) are held back for now. Invoices follow the same rule.
 - A list with first and last name in two columns ("Name" + "Surname") gets the full name.

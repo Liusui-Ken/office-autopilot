@@ -13,8 +13,9 @@ FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 def csv_text(df: pd.DataFrame) -> str:
-    """CSV in which risky text gets a leading apostrophe, so Excel shows it instead of running it."""
-    return df.map(lambda v: "'" + v if isinstance(v, str) and v.startswith(FORMULA_START) else v).to_csv(index=False)
+    """CSV in which risky text gets a leading apostrophe, so Excel shows it instead of running it.
+    Starts with a byte-order mark so Excel reads it as UTF-8 and accented names stay intact."""
+    return "﻿" + df.map(lambda v: "'" + v if isinstance(v, str) and v.startswith(FORMULA_START) else v).to_csv(index=False)
 
 
 def keep_as_text(ws, own_formulas: set[str] = frozenset()) -> None:

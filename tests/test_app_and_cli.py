@@ -45,6 +45,20 @@ def test_certificate_page_lists_everyone_once():
     assert at.metric[0].value == "13"
 
 
+def test_cli_certificates_come_with_a_list_and_no_fakeable_codes(tmp_path, monkeypatch, capsys):
+    # Why: the person who runs the batch needs the list (who got which number) to send and file them;
+    # and without a private key a "verification code" could be faked, so none is printed and they are told.
+    monkeypatch.delenv("AUTOPILOT_CERT_SECRET", raising=False)
+    assert main(["certificates", str(SAMPLES / "attendees.csv"), "-o", str(tmp_path / "c")]) in (0, 1)
+    listing = (tmp_path / "c" / "certificate_list.csv").read_text(encoding="utf-8-sig")
+    assert "Verification" not in listing.splitlines()[0]
+    assert "no verification code" in capsys.readouterr().err.lower()
+
+    monkeypatch.setenv("AUTOPILOT_CERT_SECRET", "a-private-key")
+    main(["certificates", str(SAMPLES / "attendees.csv"), "-o", str(tmp_path / "k")])
+    assert "Verification" in (tmp_path / "k" / "certificate_list.csv").read_text(encoding="utf-8-sig").splitlines()[0]
+
+
 def test_a_crash_has_its_own_exit_code(tmp_path, monkeypatch, capsys):
     # Why: "done, but some rows were left out" (1) and "the program broke" (3) need different responses.
     from autopilot import report

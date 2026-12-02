@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import re
 import zipfile
@@ -42,9 +43,22 @@ class Cert:
 
 
 def verification_code(c: Cert, secret: str) -> str:
-    """Short code printed on the certificate; recomputing it from the details shows it wasn't edited."""
-    h = hashlib.sha256(f"{secret}|{c.serial}|{c.name}|{c.course}|{c.on:%Y-%m-%d}".encode()).hexdigest()
+    """Short code printed on the certificate. Only whoever holds the private key can work it out, so
+    recomputing it from the details shows the certificate is genuine and wasn't edited."""
+    if not secret:
+        raise ValueError("A verification code needs a private key; without one anyone could compute it.")
+    msg = f"{c.serial}|{c.name}|{c.course}|{c.on:%Y-%m-%d}".encode()
+    h = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
     return f"{h[:4]}-{h[4:8]}".upper()
+
+
+def certificate_list(certs: list[Cert], secret: str) -> pd.DataFrame:
+    """Who got which certificate; the verification column only exists when there is a key."""
+    return pd.DataFrame([
+        {"Certificate": c.serial, "Name": c.name, "Email": c.email, "Course": c.course, "Date": c.on,
+         **({"Verification": verification_code(c, secret)} if secret else {}), "File": c.filename}
+        for c in certs
+    ])
 
 
 def load_people(src: str | Path | BinaryIO, name: str | None = None, default_course: str = "", default_date: date | None = None, prefix: str = "CERT", brand: Brand | None = None) -> tuple[list[Cert], list[str]]:
@@ -163,7 +177,8 @@ def _draw(pdf: Doc, c: Cert, brand: Brand, secret: str) -> None:
     pdf.set_xy(w - 110, base - 4)
     pdf.font(9, color=(110, 110, 110))
     pdf.cell(70, 5, pdf.t(f"Certificate no. {c.serial}"), align="C", new_x="LEFT", new_y="NEXT")
-    pdf.cell(70, 5, pdf.t(f"Verification code {verification_code(c, secret)}"), align="C", new_x="LEFT", new_y="NEXT")
+    if secret:
+        pdf.cell(70, 5, pdf.t(f"Verification code {verification_code(c, secret)}"), align="C", new_x="LEFT", new_y="NEXT")
     pdf.cell(70, 5, pdf.t(brand.website), align="C")
 
 
@@ -189,8 +204,5 @@ def batch_zip(certs: list[Cert], brand: Brand, secret: str = "") -> bytes:
         for c in certs:
             z.writestr(c.filename, render_certificate(c, brand, secret))
         z.writestr("all_certificates_print.pdf", render_all(certs, brand, secret))
-        z.writestr(
-            "certificate_list.csv",
-            csv_text(pd.DataFrame([{"Certificate": c.serial, "Name": c.name, "Email": c.email, "Course": c.course, "Date": c.on, "Verification": verification_code(c, secret), "File": c.filename} for c in certs])),
-        )
+        z.writestr("certificate_list.csv", csv_text(certificate_list(certs, secret)))
     return buf.getvalue()

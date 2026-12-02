@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -100,9 +101,13 @@ def cmd_certificates(a: argparse.Namespace) -> int:
         return 2
     out = Path(a.output)
     out.mkdir(parents=True, exist_ok=True)
+    if not a.secret:
+        print("  No private key (--secret or AUTOPILOT_CERT_SECRET): certificates are made with no verification code,"
+              " because a code without a key could be faked.", file=sys.stderr)
     for c in certs:
         (out / c.filename).write_bytes(certificates.render_certificate(c, brand, a.secret))
     (out / "all_certificates_print.pdf").write_bytes(certificates.render_all(certs, brand, a.secret))
+    (out / "certificate_list.csv").write_text(csv_text(certificates.certificate_list(certs, a.secret)), encoding="utf-8")
     print(f"Created {len(certs)} certificates (+ one print-ready PDF) -> {out}")
     return 1 if problems else 0
 
@@ -131,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--course", help="Course name when the sheet has no course column")
     c.add_argument("--date", help="Completion date (YYYY-MM-DD) when the sheet has none")
     c.add_argument("--prefix", default="CERT", help="Certificate number prefix")
-    c.add_argument("--secret", default="", help="Private word mixed into verification codes")
+    c.add_argument("--secret", default=os.environ.get("AUTOPILOT_CERT_SECRET", ""),
+                   help="Private key for verification codes (or set AUTOPILOT_CERT_SECRET; keep it the same to check certificates later)")
     c.set_defaults(fn=cmd_certificates)
 
     a = p.parse_args(argv)

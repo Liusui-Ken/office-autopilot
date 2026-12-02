@@ -1,4 +1,5 @@
 import io
+import secrets
 from datetime import date
 
 import pandas as pd
@@ -22,11 +23,16 @@ if not files:
 
 name, data = files[0]
 certs, problems = certificates.load_people(io.BytesIO(data), name, default_course=course, default_date=on, prefix=prefix or "CERT", brand=brand)
-# A private word mixed into verification codes; set it in .streamlit/secrets.toml for real use.
+# The private key behind verification codes. A real setup keeps a fixed one in .streamlit/secrets.toml,
+# so certificates can be checked later. Without it (this public demo) a random key is made per visit:
+# codes are still impossible to fake, they just can't be re-checked after the visit.
 try:
     secret = str(st.secrets.get("certificate_secret", ""))
 except FileNotFoundError:
     secret = ""
+demo_key = not secret
+if demo_key:
+    secret = st.session_state.setdefault("cert_demo_key", secrets.token_hex(16))
 
 with st.container(horizontal=True):
     st.metric("Certificates", len(certs), border=True)
@@ -39,6 +45,8 @@ if certs:
         pd.DataFrame([{"Number": c.serial, "Name": c.name, "Course": c.course, "Date": c.on, "Hours": c.hours, "Verification": certificates.verification_code(c, secret)} for c in certs]),
         hide_index=True,
     )
+    if demo_key:
+        st.caption("Demo: verification codes use a random private key that lasts for this visit. In a real setup the key is fixed and kept private, so you can check any certificate later and nobody else can fake a code.")
     with st.container(horizontal=True):
         st.download_button("Download all as ZIP", certificates.batch_zip(certs, brand, secret), file_name="certificates.zip", mime="application/zip", type="primary", icon=":material/folder_zip:", on_click="ignore", key="cert_zip")
         st.download_button("Print-ready PDF (all pages)", certificates.render_all(certs, brand, secret), file_name="all_certificates.pdf", mime="application/pdf", icon=":material/print:", on_click="ignore", key="cert_all")
