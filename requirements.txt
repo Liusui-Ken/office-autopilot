@@ -1,4 +1,5 @@
 # Constraints also pin indirect packages (hosts such as Streamlit Community Cloud read only this file).
+# Editing this file makes Streamlit Community Cloud reinstall and restart the app (last: 2026-12-02).
 -c constraints.txt
 pandas==3.1.1
 openpyxl==3.1.5
