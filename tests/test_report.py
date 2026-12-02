@@ -425,3 +425,13 @@ def test_dates_with_a_time_or_a_short_year_are_read(raw):
     f = csv(f'Date,Product,Qty,Price\n"{raw}",Mug,1,5\n"20/07/2026",Mug,1,5')
     res = build_report([("pos.csv", f)])
     assert list(res.data["date"].dt.date) == [date(2026, 7, 13), date(2026, 7, 20)], [i.problem for i in res.issues]
+
+
+def test_an_old_xls_file_gets_a_plain_instruction_not_a_python_error():
+    # Why: older POS systems still export .xls; the person uploading needs to know what to do
+    # ("save it as .xlsx"), not see "Missing optional dependency 'xlrd'".
+    old = io.BytesIO(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 504)
+    res = report.build_report([("pos_export.xls", old)])
+    msg = " ".join(i.problem for i in res.issues)
+    assert "Save As" in msg and ".xlsx" in msg
+    assert "xlrd" not in msg

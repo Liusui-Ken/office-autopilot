@@ -149,9 +149,14 @@ def _read_csv(src: str | Path | BinaryIO) -> pd.DataFrame:
     return pd.DataFrame([r + [""] * (width - len(r)) for r in rows], dtype=object)
 
 
+OLD_XLS = "This is the old Excel format (.xls). Open it in Excel, choose File > Save As > Excel Workbook (.xlsx), and use that file."
+
+
 def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFrame:
     """Read a CSV or the first Excel sheet with no header assumptions, everything as text."""
     name = name or str(getattr(src, "name", src))
+    if name.lower().endswith(".xls"):
+        raise ValueError(OLD_XLS)
     if _is_excel(name):
         return pd.read_excel(src, header=None, dtype=object)
     return _read_csv(src)
@@ -202,9 +207,8 @@ def read_sheets(src: str | Path | BinaryIO, name: str, file_name: str | None = N
     if not _is_excel(kind):
         return [(name, _read_csv(src))]
     if kind.endswith(".xls"):
-        sheets = pd.read_excel(src, header=None, dtype=object, sheet_name=None)
-    else:
-        sheets = _read_xlsx(src)
+        raise ValueError(OLD_XLS)
+    sheets = _read_xlsx(src)
     filled = [(s, df) for s, df in sheets.items() if not df.dropna(how="all").empty]
     if len(filled) <= 1:
         return [(name, filled[0][1] if filled else next(iter(sheets.values())))]
