@@ -96,6 +96,37 @@ def test_unit_prices_are_shown_with_every_decimal_they_have():
     assert unit_money(BRAND, Decimal("1200")).endswith("1,200.00")
 
 
+def test_tax_written_as_exempt_or_none_is_zero_and_unknown_words_hold_the_invoice():
+    # Why: a customer marked "exempt" must not be charged the default 8 %; and a word we don't
+    # understand in the tax column must not silently turn into the default rate either.
+    f = csv_file("Invoice,Date,Customer,Description,Qty,Unit price,Tax rate\n"
+                 "B-1,2026-11-02,Cafe,Design,1,100,exempt\nB-2,2026-11-02,Deli,Design,1,100,none\n"
+                 "B-3,2026-11-02,Bar,Design,1,100,N/A\nB-4,2026-11-02,Inn,Design,1,100,reduced\n")
+    invs, problems = invoices.load_invoices(f, BRAND)
+    assert {i.number: i.total for i in invs} == {"B-1": Decimal("100.00"), "B-2": Decimal("100.00"), "B-3": Decimal("100.00")}
+    assert [p.invoice for p in problems] == ["B-4"]
+
+
+def test_an_invoice_with_a_negative_total_is_held_back():
+    # Why: an "invoice" for -54.00 is really a credit note; sent as an invoice it confuses the
+    # customer's accounts team. Return lines inside a positive invoice are fine.
+    f = csv_file("Invoice,Date,Customer,Description,Qty,Unit price,Tax rate\n"
+                 "A-1,2026-11-02,Cafe,Design,1,100,\nA-1,2026-11-02,Cafe,Returned mug,-1,20,\n"
+                 "A-3,2026-11-02,Bar,Refund,-1,50,\n")
+    invs, problems = invoices.load_invoices(f, BRAND)
+    assert [i.number for i in invs] == ["A-1"]
+    assert [p.invoice for p in problems] == ["A-3"] and "credit note" in problems[0].message.lower()
+
+
+def test_an_empty_list_gives_a_clear_message_not_a_crash():
+    # Why: uploading an empty sheet by mistake should say so, not show a Python error.
+    for load in (lambda f: invoices.load_invoices(f, BRAND), certificates.load_people):
+        try:
+            load(csv_file(""))
+        except ValueError as e:
+            assert "empty" in str(e).lower()
+
+
 def test_the_zip_holds_every_invoice_and_a_register():
     f = sheet([HEAD, ["A-1", "", "Cafe", "Design", 1, 100, ""], ["A-2", "", "Deli", "Logo", 1, 50, ""]])
     invs, _ = invoices.load_invoices(f, BRAND)

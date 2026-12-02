@@ -356,6 +356,8 @@ def parse_date(v: object, day_first: bool | None) -> date | None:
     if isinstance(v, (int, float)) and 20000 < float(v) < 80000:  # Excel serial day number
         return date(1899, 12, 30) + timedelta(days=int(v))
     s = str(v).strip()
+    if re.fullmatch(r"\d{5}(\.0+)?", s) and 20000 < float(s) < 80000:  # the same, saved to CSV as text
+        return date(1899, 12, 30) + timedelta(days=int(float(s)))
     m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})", s)
     if m:
         a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -593,6 +595,9 @@ def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[
         for h in hidden:
             issues.append(Issue(name, None, f"Sheet '{h}' is hidden", "Left out. Unhide it in Excel if it belongs in the report."))
         for label, raw in sheets:
+            if raw.dropna(how="all").empty:
+                issues.append(Issue(label, None, "The file is empty", "File skipped."))
+                continue
             m = (mappings or {}).get(label) or (mappings or {}).get(name) or (mappings or {}).get(original)
             df, info, iss = clean_source(raw, label, m)
             frames.append(df)

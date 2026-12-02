@@ -63,8 +63,13 @@ def _hours(v: object) -> Decimal | None:
     return None
 
 
+NO_TAX = {"exempt", "taxexempt", "none", "na", "notax", "zero", "nil", "-"}
+
+
 def _rate(v: object) -> Decimal | None:
-    """Tax as people write it: "8%", "8" and "0.08" are all 8 %; "1%" is 1 %, not 100 %."""
+    """Tax as people write it: "8%", "8" and "0.08" are all 8 %; "1%" is 1 %, not 100 %; "exempt" is 0."""
+    if isinstance(v, str) and (re.sub(r"[\s/.]", "", v.lower()) in NO_TAX):
+        return Decimal(0)
     if isinstance(v, str) and "%" in v:
         x = _d(v.replace("%", ""))
         return None if x is None else x / 100
@@ -135,6 +140,8 @@ class Problem:
 def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = None, today: date | None = None) -> tuple[list[Invoice], list[Problem]]:
     """Group line items into invoices. Invoices with a bad line are skipped whole, never half-printed."""
     raw = read_any(src, name)
+    if raw.dropna(how="all").empty:
+        return [], [Problem(None, "", "The file is empty")]
 
     def match(headers: list[str]) -> dict[str, str]:
         norm = {h: re.sub(r"[^a-z#%]", "", h.lower()) for h in headers}
@@ -185,6 +192,9 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
         price = _d(raw_price, dc_price)
         rate = _rate(get(r, "tax_rate"))
         issues = []
+        if rate is None and _s(get(r, "tax_rate")):
+            # Unreadable must not quietly become the default rate.
+            issues.append(f"tax rate {_s(get(r, 'tax_rate'))!r} is not a rate; write it like 8%, 0 or exempt")
         for label, raw, dc in (("quantity", raw_qty, dc_qty), ("price", raw_price, dc_price)):
             if dc is None and ambiguous_number(raw):
                 issues.append(f"{label} {_s(raw)!r} could mean thousands or decimals; write it like 1299 or 1.29")
@@ -232,6 +242,9 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
             continue
         inv.lines.append(Line(_s(get(r, "description")), qty, price, brand.tax_rate if rate is None else rate))
 
+    for no, inv in invoices.items():
+        if no not in bad and inv.lines and inv.total < 0:
+            bad[no] = [Problem(None, no, f"Total is {inv.total} (negative): that is a credit note, not an invoice. Issue a credit note, or check the quantities")]
     problems = [p for ps in bad.values() for p in ps]
     good = [inv for no, inv in invoices.items() if no not in bad and inv.lines]
     return good, problems

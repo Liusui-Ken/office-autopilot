@@ -454,3 +454,21 @@ def test_hidden_sheets_are_left_out_and_said_so():
     res = build_report([("book.xlsx", buf)])
     assert len(res.data) == 1
     assert any("Old 2025" in i.problem and "hidden" in i.problem.lower() for i in res.issues)
+
+
+def test_an_empty_file_is_skipped_with_a_note_instead_of_crashing():
+    # Why: an export that came out empty (no sales that day, or a failed download) is normal;
+    # one empty file must not take down the whole report or the web page.
+    empty = io.BytesIO(b"")
+    good = io.BytesIO(b"Date,Product,Qty,Price\n2026-07-01,Mug,2,5\n")
+    res = build_report([("monday.csv", empty), ("tuesday.csv", good)])
+    assert len(res.data) == 1
+    assert any(i.source == "monday.csv" and "empty" in i.problem.lower() for i in res.issues)
+
+
+def test_dates_saved_as_excel_day_numbers_in_a_csv_are_read():
+    # Why: a date column set to "General" in Excel turns into 45292 when saved as CSV; dropping every
+    # row would empty the report. 45292 is 2024-01-01 in Excel's own counting.
+    assert parse_date("45292", None) == date(2024, 1, 1)
+    assert parse_date("45292.0", None) == date(2024, 1, 1)
+    assert parse_date("1234", None) is None  # too small to be a believable date

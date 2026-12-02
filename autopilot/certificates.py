@@ -63,6 +63,8 @@ def certificate_list(certs: list[Cert], secret: str) -> pd.DataFrame:
 
 def load_people(src: str | Path | BinaryIO, name: str | None = None, default_course: str = "", default_date: date | None = None, prefix: str = "CERT", brand: Brand | None = None) -> tuple[list[Cert], list[str]]:
     raw = read_any(src, name)
+    if raw.dropna(how="all").empty:
+        return [], ["The file is empty"]
     headers = [str(h) for h in raw.iloc[0].values]
     cols: dict[str, str] = {}
     for f, syn in COLUMNS.items():
