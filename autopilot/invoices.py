@@ -216,8 +216,17 @@ def load_invoices(src: str | Path | BinaryIO, brand: Brand, name: str | None = N
                 issues.append("no customer")
             addr = [x.strip() for x in re.split(r"\n|;|\|", _s(get(r, "address")).replace("\\n", "\n")) if x.strip()]
             inv = invoices[no] = Invoice(no, customer, _s(get(r, "email")), addr, issued, due)
-        elif customer and customer != inv.customer:
-            issues.append(f"customer {customer!r} differs from {inv.customer!r} on earlier lines")
+        else:
+            # Later lines may leave these blank, but must not contradict the first line.
+            email = _s(get(r, "email"))
+            if customer and customer != inv.customer:
+                issues.append(f"customer {customer!r} differs from {inv.customer!r} on earlier lines")
+            if email and email.casefold() != inv.email.casefold():
+                issues.append(f"email {email!r} differs from {inv.email!r} on earlier lines")
+            if issued_text and issued != inv.issued:
+                issues.append(f"date {issued_text!r} differs from {inv.issued:%Y-%m-%d} on earlier lines")
+            if due_text and due != inv.due:
+                issues.append(f"due date {due_text!r} differs from {inv.due:%Y-%m-%d} on earlier lines")
         if issues:
             bad.setdefault(no, []).append(Problem(row, no, "; ".join(issues).capitalize()))
             continue

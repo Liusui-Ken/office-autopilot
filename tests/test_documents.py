@@ -69,6 +69,24 @@ def test_long_invoices_run_onto_a_second_page():
     assert pdf.startswith(b"%PDF") and b"/Count 2" in pdf
 
 
+def test_lines_that_disagree_on_an_invoices_date_or_email_hold_it_back():
+    # Why: the first line's date and email would be used without a word, so the invoice could be
+    # dated wrong or sent to the wrong address. When lines disagree, a person has to decide.
+    f = sheet([
+        HEAD + ["Email"],
+        ["A-1", "2026-11-02", "Cafe", "Design", 1, 100, "", "a@cafe.example"],
+        ["A-1", "2026-11-09", "Cafe", "Logo", 1, 50, "", "a@cafe.example"],
+        ["A-2", "2026-11-02", "Deli", "Design", 1, 100, "", "x@deli.example"],
+        ["A-2", "2026-11-02", "Deli", "Logo", 1, 50, "", "y@deli.example"],
+        ["A-3", "2026-11-02", "Bar", "Design", 1, 100, "", "b@bar.example"],
+        ["A-3", "", "", "Logo", 1, 50, "", ""],
+    ])
+    invs, problems = invoices.load_invoices(f, BRAND)
+    assert [i.number for i in invs] == ["A-3"]  # blanks on later lines are fine
+    text = " ".join(p.message for p in problems).lower()
+    assert "date" in text and "email" in text
+
+
 def test_the_zip_holds_every_invoice_and_a_register():
     f = sheet([HEAD, ["A-1", "", "Cafe", "Design", 1, 100, ""], ["A-2", "", "Deli", "Logo", 1, 50, ""]])
     invs, _ = invoices.load_invoices(f, BRAND)
