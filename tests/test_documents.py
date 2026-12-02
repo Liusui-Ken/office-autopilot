@@ -87,6 +87,15 @@ def test_lines_that_disagree_on_an_invoices_date_or_email_hold_it_back():
     assert "date" in text and "email" in text
 
 
+def test_unit_prices_are_shown_with_every_decimal_they_have():
+    # Why: the customer checks Qty x Unit price against the amount. A price of 3.333 printed as 3.33
+    # makes 3 x 3.33 = 9.99 look like a billing error next to an amount of 10.00.
+    from autopilot.pdfbase import unit_money
+    assert unit_money(BRAND, Decimal("3.333")).endswith("3.333")
+    assert unit_money(BRAND, Decimal("12.5")).endswith("12.50")
+    assert unit_money(BRAND, Decimal("1200")).endswith("1,200.00")
+
+
 def test_the_zip_holds_every_invoice_and_a_register():
     f = sheet([HEAD, ["A-1", "", "Cafe", "Design", 1, 100, ""], ["A-2", "", "Deli", "Logo", 1, 50, ""]])
     invs, _ = invoices.load_invoices(f, BRAND)

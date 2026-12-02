@@ -19,7 +19,7 @@ import pandas as pd
 from fpdf.fonts import FontFace
 
 from .branding import Brand
-from .pdfbase import Doc, cannot_print, money
+from .pdfbase import Doc, cannot_print, money, unit_money
 from .report import ambiguous_number, detect_day_first, detect_decimal_comma, parse_date, parse_number, read_any
 from .safe import csv_text
 
@@ -312,7 +312,7 @@ def render_invoice(inv: Invoice, brand: Brand) -> bytes:
             r = table.row()
             r.cell(pdf.t(ln.description))
             r.cell(f"{ln.quantity.normalize():f}")
-            r.cell(money(brand, ln.unit_price))
+            r.cell(unit_money(brand, ln.unit_price))
             r.cell(money(brand, ln.amount))
 
     # Totals box, kept together on one page.

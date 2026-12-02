@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -93,3 +94,9 @@ def cannot_print(brand: Brand, *texts: object) -> str | None:
 
 def money(brand: Brand, x) -> str:
     return f"{brand.currency}{x:,.2f}"
+
+
+def unit_money(brand: Brand, x: Decimal) -> str:
+    """A unit price with all its decimals (at least two), so Qty x price visibly gives the amount."""
+    places = max(2, -min(0, x.normalize().as_tuple().exponent))
+    return f"{brand.currency}{x:,.{places}f}"
