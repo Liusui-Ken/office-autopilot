@@ -435,3 +435,22 @@ def test_an_old_xls_file_gets_a_plain_instruction_not_a_python_error():
     msg = " ".join(i.problem for i in res.issues)
     assert "Save As" in msg and ".xlsx" in msg
     assert "xlrd" not in msg
+
+
+def test_hidden_sheets_are_left_out_and_said_so():
+    # Why: a hidden sheet usually holds last year's data or a lookup table; merging it would add
+    # sales that aren't part of this report, and the person can't see where they came from.
+    wb = Workbook()
+    wb.active.title = "Sales"
+    wb.active.append(["Date", "Product", "Qty", "Price"])
+    wb.active.append(["2026-07-01", "Mug", 1, 5])
+    old = wb.create_sheet("Old 2025")
+    old.append(["Date", "Product", "Qty", "Price"])
+    old.append(["2025-07-01", "Mug", 100, 5])
+    old.sheet_state = "hidden"
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    res = build_report([("book.xlsx", buf)])
+    assert len(res.data) == 1
+    assert any("Old 2025" in i.problem and "hidden" in i.problem.lower() for i in res.issues)

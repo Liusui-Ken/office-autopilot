@@ -162,13 +162,17 @@ def read_any(src: str | Path | BinaryIO, name: str | None = None) -> pd.DataFram
     return _read_csv(src)
 
 
-def _read_xlsx(src: str | Path | BinaryIO) -> dict[str, pd.DataFrame]:
-    """Every sheet, cell by cell from row 1, so row numbers match Excel. A money format on a number
+def _read_xlsx(src: str | Path | BinaryIO, hidden: list[str] | None = None) -> dict[str, pd.DataFrame]:
+    """Every visible sheet (hidden ones are named in `hidden`), cell by cell from row 1, so row numbers match Excel. A money format on a number
     cell ("#,##0.00 €") is the only place its currency shows; those are kept in
     `table.attrs["currencies"]` as {column index: symbols}."""
     wb = load_workbook(src, read_only=True, data_only=True)
     out = {}
     for ws in wb.worksheets:
+        if ws.sheet_state != "visible":
+            if hidden is not None:
+                hidden.append(ws.title)
+            continue
         ws.reset_dimensions()  # some programs write a wrong size into the file
         rows, marks = [], {}
         for r in ws.iter_rows(min_row=1, min_col=1):
@@ -200,7 +204,7 @@ def unique_names(names: list[str]) -> list[str]:
     return out
 
 
-def read_sheets(src: str | Path | BinaryIO, name: str, file_name: str | None = None) -> list[tuple[str, pd.DataFrame]]:
+def read_sheets(src: str | Path | BinaryIO, name: str, file_name: str | None = None, hidden: list[str] | None = None) -> list[tuple[str, pd.DataFrame]]:
     """Every sheet with data, as (display name, table). A workbook with one sheet keeps the file name.
     `file_name` is the real name when `name` is a display name like 'sales.xlsx (2)'."""
     kind = (file_name or name).lower()
@@ -208,7 +212,7 @@ def read_sheets(src: str | Path | BinaryIO, name: str, file_name: str | None = N
         return [(name, _read_csv(src))]
     if kind.endswith(".xls"):
         raise ValueError(OLD_XLS)
-    sheets = _read_xlsx(src)
+    sheets = _read_xlsx(src, hidden)
     filled = [(s, df) for s, df in sheets.items() if not df.dropna(how="all").empty]
     if len(filled) <= 1:
         return [(name, filled[0][1] if filled else next(iter(sheets.values())))]
@@ -581,10 +585,13 @@ def build_report(files: list[tuple[str, str | Path | BinaryIO]], mappings: dict[
     frames, sources, issues = [], [], []
     for (original, src), name in zip(files, unique_names([n for n, _ in files])):
         try:
-            sheets = read_sheets(src, name, original)
+            hidden: list[str] = []
+            sheets = read_sheets(src, name, original, hidden)
         except Exception as e:  # unreadable file: report it, carry on with the rest
             issues.append(Issue(name, None, f"Could not read the file ({e.__class__.__name__}: {e})", "File skipped."))
             continue
+        for h in hidden:
+            issues.append(Issue(name, None, f"Sheet '{h}' is hidden", "Left out. Unhide it in Excel if it belongs in the report."))
         for label, raw in sheets:
             m = (mappings or {}).get(label) or (mappings or {}).get(name) or (mappings or {}).get(original)
             df, info, iss = clean_source(raw, label, m)
