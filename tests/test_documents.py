@@ -91,6 +91,18 @@ def test_duplicates_and_blank_names_are_skipped_and_serials_stay_sequential():
     assert len(problems) == 2
 
 
+def test_two_different_people_with_the_same_name_both_get_a_certificate():
+    # Why: two students called "Daniel Kim" in one course are common in a big class; silently skipping
+    # the second leaves a real person without a certificate. Different emails tell them apart, and the
+    # list says so, in case it is one person with a typo.
+    f = io.BytesIO("Name,Email,Course\nDaniel Kim,dk1@example.com,Brewing 1\nDaniel Kim,dk2@example.com,Brewing 1\nDaniel Kim,DK1@example.com,Brewing 1\n".encode())
+    f.name = "people.csv"
+    certs, problems = certificates.load_people(f)
+    assert [c.email for c in certs] == ["dk1@example.com", "dk2@example.com"]
+    assert any("different email" in p for p in problems)
+    assert any("listed twice" in p for p in problems)
+
+
 def test_verification_code_changes_if_a_certificate_is_edited():
     # Why: the code is how an employer checks a certificate wasn't doctored.
     (c, _), _ = certificates.load_people(people())

@@ -109,10 +109,14 @@ def load_people(src: str | Path | BinaryIO, name: str | None = None, default_cou
             problems.append(f"Row {row} ({nm}): date {val(r, 'date')!r} is not a date, skipped")
             continue
         on = on or default_date or date.today()
-        key = (nm.casefold(), course.casefold())
+        # The same name twice is the same person, unless the emails say they are two people.
+        email = val(r, "email")
+        key = (nm.casefold(), course.casefold(), email.casefold())
         if key in seen:
             problems.append(f"Row {row}: {nm} is listed twice for {course}, second one skipped")
             continue
+        if any(k[:2] == key[:2] for k in seen):
+            problems.append(f"Row {row}: another {nm} with a different email is on {course}; both get a certificate, check it isn't one person")
         seen.add(key)
         out.append(Cert(nm, course, on, val(r, "hours"), val(r, "email"), f"{prefix}-{year}-{len(out) + 1:04d}"))
     return out, problems
